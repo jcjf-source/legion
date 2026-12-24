@@ -449,14 +449,13 @@ export class UI {
       if (s.kind === 'wall') walls++;
     }
     for (let i = 0; i < sim.zone.length; i++) if (sim.zone[i] && !sim.at[i]) plots[sim.zone[i]]++;
-    if (sim.attacking && towers && sim.focusWait <= 0) return 'Tap the horde to mark a spot. Towers in reach fire much faster at it.';
     if (sim.attacking) { this.worst.dark = Math.max(this.worst.dark, dark); this.worst.dry = Math.max(this.worst.dry, dry); }
     this.lead = darkAt;
     if (dark) return `${dark} ${dark === 1 ? 'tower has' : 'towers have'} no power and cannot fire. Connect them by road to a plant.`;
     this.lead = dryAt;
     if (dry) return `${dry} ${dry === 1 ? 'tower is' : 'towers are'} out of ammo. ${sim.policies.curfew || sim.traffic.flow > 0.8 ? 'A depot closer to them would help.' : 'Traffic is holding up deliveries: try a siege curfew or an avenue.'}`;
     this.lead = null;
-    if (sim.attacking) return sim.focus ? 'Towers in reach are firing on your mark.' : sim.focusWait > 0 ? `You can mark again in ${Math.ceil(sim.focusWait)}s, and build while you wait.` : 'Tap the horde to mark a spot. Towers in reach fire much faster at it.';
+    if (sim.attacking) return sim.focus ? 'Towers in reach are firing on your mark.' : sim.focusWait > 0 ? `You can mark again in ${Math.ceil(sim.focusWait)}s, and build while you wait.` : towers ? 'Tap the horde to mark a spot. Towers in reach fire much faster at it.' : 'You have no towers. Build one beside a road, near the pink trail.';
     if (sim.money < 0) return 'You are in debt, so towers fire slowly. Clear buildings that cost too much to run.';
     if (sim.demandPower > sim.supply - 1) return 'The town is out of power, so it has stopped growing. Add a turbine or a coal plant.';
     if (sim.dark > 3) return `${sim.dark} buildings are dark. Their roads do not reach a plant with power to spare.`;
