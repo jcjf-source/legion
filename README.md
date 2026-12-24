@@ -26,7 +26,10 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 
 - **Power runs along roads.** Each connected stretch of road is one grid. Towers are served first, then buildings.
 - **The horde follows roads** because they are the quickest ground. The red line shows its likely route.
-- **The hive learns.** The more of a horde your walls stop, the more climbers the next one brings. If walls stop mattering, it slowly forgets.
+- **Traffic is real.** People travel to work and shops, and goods and ammunition share the same roads. Jams cost income and starve towers. Avenues carry over three times as much, but the horde is quicker on them.
+- **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
+- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Spread the work and it learns nothing. Huge breakers join from the fourth siege.
+- **The flag button** holds research, city policies and the strike on the hive. Survive three strikes and you win.
 - **Waste feeds the hive.** Industry and coal make the next siege bigger.
 - **Sectors** are claimed with outposts. The hive claims them too, and then attacks from there.
 
@@ -34,14 +37,14 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 
 - `src/sim` is the whole game with no drawing in it. It moves in fixed steps from a seed, so a battle ends the same way whether or not anyone is watching, and tests can run it without a browser. Every balance number is in `config.ts`.
 - `src/view` draws the simulation and never changes it. `camera.ts` decides the zoom level, `ground.ts` draws the sector map and the horde seen from afar.
+- `src/sim/traffic.ts` works out who is on which road.
 - `src/ui` is the buttons, panels and touch handling.
-- `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` prints how it fares over nine sieges.
+- `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` prints how it fares over twelve sieges.
 
 All creatures share one flow field, so thousands cost little more to steer than one. Close up they are drawn one by one; from far away they are drawn as a single mass from the same positions.
 
 ## Known gaps
 
-- Cars are only decoration. There is no real traffic yet.
-- The hive adapts in one way, climbing.
-- Money piles up after about the fourth siege.
-- The horde cannot be beaten for good. You hold out as long as you can.
+- Nobody has tuned this against real players yet, only against the scripted one.
+- People always use the nearest work and shops, even if those are full.
+- There is no sound.

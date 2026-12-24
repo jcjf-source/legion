@@ -30,7 +30,7 @@ function start(saved: SaveData | null) {
   const canvas = document.querySelector<HTMLCanvasElement>('#view')!;
   let last: SaveData | null = saved;
 
-  const load = (d: SaveData | null): Sim => {
+  const load = (d: SaveData | null, seed = 7): Sim => {
     if (d) {
       try {
         return Sim.load(d);
@@ -38,17 +38,18 @@ function start(saved: SaveData | null) {
         console.warn('Could not read the saved town, starting a new one', e);
       }
     }
-    return new Sim(7);
+    return new Sim(seed);
   };
 
-  const restart = (d: SaveData | null) => {
+  const restart = (d: SaveData | null, seed?: number) => {
     try {
       if (d) writeSave(d);
       else localStorage.removeItem(KEY);
     } catch { /* see writeSave */ }
-    host.sim = load(d);
+    host.sim = load(d, seed);
     last = d;
     host.world.setSim(host.sim);
+    document.querySelector('#messages')!.replaceChildren();
     ui.closeTray();
   };
 
@@ -56,7 +57,7 @@ function start(saved: SaveData | null) {
   const host = {
     sim,
     world: new World(canvas, sim),
-    newTown: () => restart(null),
+    newTown: () => restart(null, Math.floor(Math.random() * 1e6)),
     reload: () => {
       if (!last) return false;
       restart(last);

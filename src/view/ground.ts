@@ -4,7 +4,7 @@ import { hash01 } from '../sim/rng';
 import type { Sim } from '../sim/sim';
 import { COLORS as C } from './models';
 
-export type Overlay = 'none' | 'power' | 'waste';
+export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
 
 /** The land itself, plus a see-through sheet draped over it for sector colours, overlays and the horde's mass. */
 export class Ground {
@@ -53,7 +53,7 @@ export class Ground {
           vec4 m = texture2D(uMap, uv);
           c = blend(c, m.rgb, m.a * uSector);
           vec4 o = texture2D(uOver, uv);
-          c = blend(c, o.rgb, o.a * uOverlay);
+          c = blend(c, pow(o.rgb, vec3(2.2)), o.a * uOverlay);
           vec2 e = abs(fract(vP / S + 0.5) - 0.5) * S;
           float line = 1.0 - smoothstep(uLine * 0.5, uLine, min(e.x, e.y));
           c = blend(c, vec3(1.0, 0.98, 0.9), line * uLines);
@@ -171,6 +171,7 @@ export class Ground {
       if (s) {
         const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
           : s.kind === 'wall' || s.kind === 'gate' ? 0x4c4740 : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
+          : s.kind === 'depot' ? 0x8a6a3c
           : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;
         put(px, i, hex, 1);
       } else if (sim.road[i]) put(px, i, 0xf4ead0, 1);
@@ -226,6 +227,15 @@ export class Ground {
     const set = (i: number, r: number, g: number, b: number, a: number) => px.set([r, g, b, a], i * 4);
     if (o === 'waste') {
       for (let i = 0; i < TILES; i++) if (sim.waste[i] > 0.02) set(i, 110, 45, 95, Math.min(210, 40 + sim.waste[i] * 190));
+    } else if (o === 'traffic') {
+      for (let i = 0; i < TILES; i++) {
+        const s = sim.at[i] ? sim.structs[sim.at[i] - 1]! : null;
+        if (sim.road[i]) {
+          const f = sim.traffic.fullness(i, sim.road[i]);
+          f < 0.5 ? set(i, 60, 175, 110, 235) : f < 1 ? set(i, 240, 190, 50, 240) : f < 1.7 ? set(i, 235, 110, 35, 245) : set(i, 200, 25, 45, 250);
+        } else if (s && sim.usesAmmo(s)) s.ammo > 0.5 ? set(i, 60, 175, 110, 200) : s.ammo > 0.1 ? set(i, 240, 190, 50, 220) : set(i, 200, 25, 45, 235);
+        else if (s?.kind === 'depot') set(i, 255, 255, 255, 200);
+      }
     } else {
       const lit = new Set<number>();
       for (const s of sim.structs) if (s && s.net >= 0 && sim.output(s) > 0) lit.add(s.net);

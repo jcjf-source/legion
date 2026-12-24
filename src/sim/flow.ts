@@ -16,7 +16,8 @@ export class FlowField {
   private buckets: number[][] = Array.from({ length: BUCKETS }, () => []);
 
   /** `enter[i]` is the cost to step onto tile i (0 = impassable). `goals` maps tile to starting cost. */
-  build(enter: Uint16Array, solid: Uint8Array, goals: Map<number, number>) {
+  build(enter: Uint16Array, solid: Uint8Array, goals: Map<number, number>, diagonals = true) {
+    const ways = diagonals ? 8 : 4;
     const { dist, next, buckets } = this;
     dist.fill(UNREACHED);
     next.fill(-1);
@@ -35,7 +36,7 @@ export class FlowField {
         if (dist[i] !== d) continue;
         const x = i % N, z = (i / N) | 0;
         const step = enter[i];
-        for (let n = 0; n < 8; n++) {
+        for (let n = 0; n < ways; n++) {
           const nx = x + DX[n], nz = z + DZ[n];
           if (nx < 0 || nz < 0 || nx >= N || nz >= N) continue;
           const j = nz * N + nx;

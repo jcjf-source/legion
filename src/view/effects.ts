@@ -1,8 +1,10 @@
 import * as THREE from 'three';
-import { KINDS, N } from '../sim/config';
+import { Breed, KINDS, N } from '../sim/config';
+import type { FlowField } from '../sim/flow';
 import type { Sim, SimEvent } from '../sim/sim';
 import { COLORS } from './models';
 
+const SPLAT = [0x9a2a62, 0xb99a4a, 0x5b8296, 0xd0552a, 0x9a2a62];
 const LINES = 500, BITS = 1400, BLASTS = 48;
 
 /** Tracers, lightning, shells, blasts and splatter. All pooled, none of it affects the game. */
@@ -21,7 +23,7 @@ export class Effects {
   private shells: THREE.InstancedMesh;
   private shellList: { x: number; z: number; tx: number; tz: number; t: number; time: number }[] = [];
   private cars: THREE.InstancedMesh;
-  private carList: { from: number; to: number; k: number; speed: number }[] = [];
+  private carList: { from: number; to: number; k: number; field: FlowField }[] = [];
   private m = new THREE.Matrix4();
 
   constructor(private sim: Sim, car: THREE.BufferGeometry) {
@@ -77,7 +79,7 @@ export class Effects {
         this.burst(e.x + c, 0.4, e.z + c, big ? 60 : 14, KINDS[e.kind].power ? COLORS.steel : COLORS.clay, big ? 4 : 2.4, 1);
       } else if (!detail) continue;
       else if (e.k === 'shot') this.line(e.x, 1.3, e.z, e.tx, 0.2, e.tz, [1, 0.8, 0.4], 0.07);
-      else if (e.k === 'die') this.burst(e.x, 0.2, e.z, 4, e.climber ? 0xb99a4a : 0x9a2a62, 1.7);
+      else if (e.k === 'die') e.breed === Breed.Breaker ? this.burst(e.x, 0.8, e.z, 50, 0x9a2a62, 4, 1.2) : this.burst(e.x, 0.2, e.z, 4, SPLAT[e.breed], 1.7);
       else if (e.k === 'arc') {
         const [x, z] = e.pts;
         for (let k = 2; k < e.pts.length; k += 2) {
@@ -139,31 +141,41 @@ export class Effects {
     this.drive(dt, showCars);
   }
 
-  /** Cars are scenery for now: they wander the roads and stay home during an attack. */
+  /**
+   * Cars show real trips: people to work and shops, goods to shops, ammunition to towers. They follow the
+   * same routes the traffic rules use, and crawl where those rules say a road is full.
+   */
   private drive(dt: number, show: boolean) {
-    const { sim } = this;
-    const want = show && !sim.attacking ? Math.min(150, Math.round(sim.people / 14)) : 0;
+    const { sim } = this, t = sim.traffic;
+    const quiet = sim.attacking && sim.policies.curfew;
+    const want = show ? Math.min(150, quiet ? 12 : Math.round(sim.people / 9)) : 0;
     while (this.carList.length > want) this.carList.pop();
     for (let tries = 0; this.carList.length < want && tries < 40; tries++) {
-      const homes = sim.structs[Math.floor(Math.random() * sim.structs.length)];
-      const r = homes ? sim.roadNear(homes.x, homes.z, homes.size) : -1;
-      if (r >= 0) this.carList.push({ from: r, to: r, k: 1, speed: 1.5 + Math.random() });
+      const s = sim.structs[Math.floor(Math.random() * sim.structs.length)];
+      if (!s) continue;
+      const field = s.kind === 'home' ? (Math.random() < 0.55 ? t.toWork : t.toShop) : s.kind === 'work' ? t.toShop
+        : sim.usesAmmo(s) && s.ammo < 0.95 ? t.toDepot : null;
+      if (!field || (quiet && field !== t.toDepot)) continue;
+      const r = sim.roadNear(s.x, s.z, s.size);
+      if (r >= 0 && field.next[r] >= 0) this.carList.push({ from: r, to: field.next[r], k: Math.random(), field });
     }
+    this.carList = this.carList.filter((c) => {
+      const road = sim.road[c.from];
+      if (!road || !sim.road[c.to]) return false;
+      const full = t.fullness(c.from, road);
+      c.k += dt * 2.6 / (1 + Math.min(6, Math.max(0, full - 0.6) * 3));
+      if (c.k < 1) return true;
+      c.from = c.to;
+      c.to = c.field.next[c.from];
+      c.k = 0;
+      return c.to >= 0;
+    });
     this.cars.count = this.carList.length;
     this.cars.visible = show;
     this.carList.forEach((c, i) => {
-      c.k += dt * c.speed;
-      if (c.k >= 1) {
-        const back = c.from, at = c.to, x = at % N, z = Math.floor(at / N);
-        const opts = [at + 1, at - 1, at + N, at - N].filter((t, k) =>
-          sim.road[t] && (k === 0 ? x < N - 1 : k === 1 ? x > 0 : k === 2 ? z < N - 1 : z > 0));
-        const on = opts.filter((t) => t !== back);
-        c.from = at;
-        c.to = on.length ? on[Math.floor(Math.random() * on.length)] : opts[0] ?? at;
-        c.k = 0;
-      }
       const ax = c.from % N, az = Math.floor(c.from / N), dx = (c.to % N) - ax, dz = Math.floor(c.to / N) - az;
-      this.m.makeRotationY(Math.atan2(dx, dz)).setPosition(ax + 0.5 + dx * c.k - dz * 0.17, 0.03, az + 0.5 + dz * c.k + dx * 0.17);
+      const side = sim.road[c.from] === 2 ? (i % 2 ? 0.15 : 0.33) : 0.17; // keep left
+      this.m.makeRotationY(Math.atan2(dx, dz)).setPosition(ax + 0.5 + dx * c.k + dz * side, 0.03, az + 0.5 + dz * c.k - dx * side);
       this.cars.setMatrixAt(i, this.m);
     });
     this.cars.instanceMatrix.needsUpdate = true;

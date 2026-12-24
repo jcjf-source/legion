@@ -78,6 +78,11 @@ export function makeModels(): Models {
     .prism(0.5, 0.4, 0.5, 0.03, 0.03, 1.8, 4, C.steelDark).quad([0.5, 1.8, 0.5], [1.0, 1.85, 0.5], [1.0, 2.1, 0.5], [0.5, 2.15, 0.5], C.clay)
     .quad([1.0, 1.85, 0.5], [0.5, 1.8, 0.5], [0.5, 2.15, 0.5], [1.0, 2.1, 0.5], C.clay).build();
 
+  m.depot = new Shape().box(0, 0, 0, 1.9, 0.06, 1.9, C.stoneDark).box(-0.25, 0.06, -0.2, 1.2, 0.6, 1.2, 0xa5936a)
+    .roof(-0.25, 0.66, -0.2, 1.3, 0.35, 1.34, C.teal, 0xa5936a).box(-0.25, 0.06, 0.41, 0.5, 0.42, 0.04, C.coal)
+    .box(0.65, 0.06, 0.55, 0.3, 0.26, 0.3, 0x7a5434).box(0.62, 0.32, 0.55, 0.24, 0.2, 0.24, 0x8f6540)
+    .box(0.65, 0.06, 0.1, 0.3, 0.26, 0.3, 0x7a5434).box(0.65, 0.06, -0.4, 0.26, 0.4, 0.4, C.steelDark).build();
+  m.band = new Shape().prism(0, 0.3, 0, 0.45, 0.43, 0.12, 8, C.mustard).build();
   m.turbine = new Shape().prism(0, 0, 0, 0.22, 0.2, 0.08, 8, C.stone).prism(0, 0.08, 0, 0.07, 0.04, 2.1, 6, C.white)
     .box(0, 2.12, 0.02, 0.12, 0.13, 0.3, C.white).build();
   const blades = new Shape();
@@ -134,6 +139,6 @@ function mortarBarrel(): THREE.BufferGeometry {
 }
 
 export const SINGLE_MODELS: Partial<Record<Kind, string[]>> = {
-  hall: ['hall'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], gate: ['gate'],
+  hall: ['hall'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], depot: ['depot'], gate: ['gate'],
   gun: ['gun'], arc: ['arc'], mortar: ['mortar'],
 };

@@ -154,6 +154,9 @@ export class Buildings {
       this.batches.gate.add(place(x, 0.02, z, along ? Math.PI / 2 : 0, 1, rise), this.tint, lit);
       return;
     }
+    // Improved towers wear a gold band per extra level.
+    if (s.kind === 'gun' || s.kind === 'arc' || s.kind === 'mortar')
+      for (let n = 1; n < s.level; n++) this.batches.band.add(place(x, (n - 1) * 0.2 - (s.kind === 'mortar' ? 0.2 : 0), z, 0, s.kind === 'mortar' ? 1.25 : 1, rise), this.tint, 0);
     for (const name of SINGLE_MODELS[s.kind] ?? []) this.batches[name].add(place(x, 0.01, z, 0, 1, rise), this.tint, lit);
   }
 
@@ -182,7 +185,7 @@ export class Buildings {
     const road = new Shape(), zone = new Shape();
     const flat = (s: Shape, x0: number, z0: number, x1: number, z1: number, y: number, c: number) =>
       s.quad([x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0], c);
-    const has = (x: number, z: number) => inside(x, z) && sim.road[idx(x, z)] === 1;
+    const has = (x: number, z: number) => inside(x, z) && sim.road[idx(x, z)] > 0;
     let key = '';
     for (let i = 0; i < TILES; i++) if (sim.road[i] || sim.zone[i]) key += `${i}${sim.road[i]}${sim.zone[i]}${sim.at[i] ? 1 : 0},`;
     if (key === this.roadKey) return;
@@ -194,10 +197,21 @@ export class Buildings {
           const t = sim.terrain[i], wet = t === T.Water || t === T.Ford, y = wet ? 0.05 : 0.015;
           if (wet) road.box(x + 0.5, -0.4, z + 0.5, 1, 0.44, 0.9, C.stoneDark);
           flat(road, x, z, x + 1, z + 1, y, C.kerb);
-          const w = has(x - 1, z), e = has(x + 1, z), n = has(x, z - 1), s = has(x, z + 1), k = 0.13;
+          const w = has(x - 1, z), e = has(x + 1, z), n = has(x, z - 1), s = has(x, z + 1), big = sim.road[i] === 2, k = big ? 0.05 : 0.13;
           flat(road, x + (w ? 0 : k), z + k, x + 1 - (e ? 0 : k), z + 1 - k, y + 0.006, C.road);
           if (n || s) flat(road, x + k, z + (n ? 0 : k), x + 1 - k, z + 1 - (s ? 0 : k), y + 0.007, C.road);
           const crossing = +w + +e + +n + +s > 2;
+          if (big) {
+            if (!crossing && (w || e) && !n && !s) flat(road, x, z + 0.46, x + 1, z + 0.54, y + 0.016, C.grassDark);
+            if (!crossing && (n || s) && !w && !e) flat(road, x + 0.46, z, x + 0.54, z + 1, y + 0.016, C.grassDark);
+            const lane = (a: number) => {
+              if (!crossing && (w || e) && !n && !s) flat(road, x + 0.3, z + a - 0.012, x + 0.7, z + a + 0.012, y + 0.015, C.dash);
+              if (!crossing && (n || s) && !w && !e) flat(road, x + a - 0.012, z + 0.3, x + a + 0.012, z + 0.7, y + 0.015, C.dash);
+            };
+            lane(0.26);
+            lane(0.74);
+            continue;
+          }
           if (!crossing && (w || e) && !n && !s) flat(road, x + 0.28, z + 0.475, x + 0.72, z + 0.525, y + 0.014, C.dash);
           if (!crossing && (n || s) && !w && !e) flat(road, x + 0.475, z + 0.28, x + 0.525, z + 0.72, y + 0.014, C.dash);
         } else if (sim.zone[i]) {

@@ -1,5 +1,5 @@
 import {
-  DAY, HIVE_SECTOR, KINDS, type Kind, Owner, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, sectorAt, sectorCentre,
+  AGES, AVENUE_COST, DAY, HIVE_HEARTS, HIVE_SECTOR, KINDS, MAX_TOWER, POLICIES, type PolicyId, STRIKE_COST, TECHS, type TechId, type Trait, type Kind, Owner, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, sectorAt, sectorCentre,
 } from '../sim/config';
 import { isZoned, type Plan, type Sim, type SimEvent, type Struct, type Tool } from '../sim/sim';
 import type { Level } from '../view/camera';
@@ -13,7 +13,8 @@ const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLo
 interface ToolCard { tool: Tool; name: string; icon: string; note: string; help: string }
 const GROUPS: { id: string; name: string; tools: ToolCard[] }[] = [
   { id: 'road', name: 'Roads', tools: [
-    { tool: 'road', name: 'Road', icon: 'road', note: `$${ROAD_COST} a tile`, help: 'Drag to draw. Roads carry power, and the horde uses them too.' }] },
+    { tool: 'road', name: 'Road', icon: 'road', note: `$${ROAD_COST} a tile`, help: 'Drag to draw. Roads carry power, and the horde uses them too.' },
+    { tool: 'avenue', name: 'Avenue', icon: 'avenue', note: `$${AVENUE_COST} a tile`, help: 'Carries over 3 times the traffic. Draw over a road to widen it. The horde is faster on it too.' }] },
   { id: 'zones', name: 'Zones', tools: [
     { tool: 'zoneHome', name: 'Homes', icon: 'home', note: `$${ZONE_COST} a tile`, help: 'Drag an area beside a road. People move in when there is work.' },
     { tool: 'zoneShop', name: 'Shops', icon: 'shop', note: `$${ZONE_COST} a tile`, help: 'Drag an area beside a road. Shops need customers nearby.' },
@@ -23,9 +24,10 @@ const GROUPS: { id: string; name: string; tools: ToolCard[] }[] = [
     { tool: 'coal', name: 'Coal plant', icon: 'coal', note: `${money(KINDS.coal.cost)}, makes ${KINDS.coal.supply}`, help: 'Plenty of power, but the waste makes sieges bigger.' }] },
   { id: 'defence', name: 'Defence', tools: [
     { tool: 'wall', name: 'Wall', icon: 'wall', note: `$${KINDS.wall.cost} a tile`, help: 'Drag to draw. Where it crosses a road you get a gate.' },
-    { tool: 'gun', name: 'Gun tower', icon: 'gun', note: `$${KINDS.gun.cost}, uses ${KINDS.gun.power}`, help: 'Fast shots at one target. Needs power.' },
-    { tool: 'arc', name: 'Arc tower', icon: 'arc', note: `$${KINDS.arc.cost}, uses ${KINDS.arc.power}`, help: 'Shocks up to 10 at close range. Best just behind a wall.' },
-    { tool: 'mortar', name: 'Mortar', icon: 'mortar', note: `$${KINDS.mortar.cost}, uses ${KINDS.mortar.power}`, help: 'Long range, hits crowds, cannot hit anything close.' }] },
+    { tool: 'gun', name: 'Gun tower', icon: 'gun', note: `$${KINDS.gun.cost}`, help: `Fast shots at one target. Needs ammo and ${KINDS.gun.power} power.` },
+    { tool: 'arc', name: 'Arc tower', icon: 'arc', note: `$${KINDS.arc.cost}`, help: `Shocks up to 10 at close range. No ammo, but ${KINDS.arc.power} power.` },
+    { tool: 'mortar', name: 'Mortar', icon: 'mortar', note: `$${KINDS.mortar.cost}`, help: `Hits crowds from far off, but nothing close. Needs ammo and ${KINDS.mortar.power} power.` },
+    { tool: 'depot', name: 'Depot', icon: 'depot', note: money(KINDS.depot.cost), help: 'Sends ammo by road to guns and mortars. Closer is faster, and jams slow it down.' }] },
   { id: 'clear', name: 'Clear', tools: [
     { tool: 'clear', name: 'Clear', icon: 'clear', note: '', help: 'Drag over what you want gone. You get half the price back.' }] },
 ];
@@ -69,6 +71,7 @@ export class UI {
       </div>
       <div class="stack">
         <button id="overlay" aria-label="Show power or waste on the map">${icon('layers')}</button>
+        <button id="city" aria-label="Research and policies">${icon('city')}</button>
         <button id="menu" aria-label="Menu">${icon('menu')}</button>
       </div>`;
     $('#bottom').innerHTML = `
@@ -81,12 +84,17 @@ export class UI {
     $('#labels').innerHTML = SECTOR_DEFS.map(() => '<div hidden></div>').join('');
 
     $('#siege').onclick = () => this.showHive();
+    $('#city').onclick = () => this.showCity();
     $('#menu').onclick = () => this.showMenu();
     $('#overlay').onclick = () => {
-      const next: Record<Overlay, Overlay> = { none: 'power', power: 'waste', waste: 'none' };
+      // Only the newest map key is worth reading.
+      document.querySelectorAll('#messages .key').forEach((e) => e.remove());
+      const next: Record<Overlay, Overlay> = { none: 'power', power: 'traffic', traffic: 'waste', waste: 'none' };
       this.setOverlay(next[host.world.overlay]);
       if (host.world.overlay === 'power') this.say('Power: yellow is supplied, red is dark, grey roads carry nothing.', 'info');
+      if (host.world.overlay === 'traffic') this.say('Traffic: green flows, red is jammed. Towers show how much ammo they hold.', 'info');
       if (host.world.overlay === 'waste') this.say('Waste: purple areas feed the hive and stop homes growing.', 'info');
+      if (host.world.overlay !== 'none') $('#messages').lastElementChild!.classList.add('key');
     };
     $('#levels').onclick = (e) => {
       const b = (e.target as HTMLElement).closest<HTMLElement>('[data-level]');
@@ -105,7 +113,7 @@ export class UI {
       else {
         this.select(-1);
         this.group = id;
-        this.pickTool(g.tools.length === 1 ? g.tools[0].tool : null);
+        this.pickTool(id === 'road' || g.tools.length === 1 ? g.tools[0].tool : null);
       }
     };
     $('#tray').onclick = (e) => this.trayClick(e.target as HTMLElement);
@@ -133,7 +141,8 @@ export class UI {
     // Building works at street and district zoom, so come down from the sector map.
     if (t && rig.level === 'sector') rig.goTo(rig.x, rig.z, 60);
     if (t === 'turbine' || t === 'coal') this.setOverlay('power');
-    else if (this.host.world.overlay === 'power') this.setOverlay('none');
+    else if (t === 'avenue' || t === 'depot') this.setOverlay('traffic');
+    else if (this.host.world.overlay === 'power' || this.host.world.overlay === 'traffic') this.setOverlay('none');
     this.host.world.showPlan(null);
     this.refresh();
   }
@@ -151,8 +160,7 @@ export class UI {
     this.sector = sector;
     this.host.world.picked = sector;
     const s = struct >= 0 ? this.host.sim.structs[struct] : null;
-    const w = s && s.kind in WEAPONS ? WEAPONS[s.kind as keyof typeof WEAPONS] : null;
-    this.host.world.showRange(s ? s.x + 0.5 : 0, s ? s.z + 0.5 : 0, w ? w.range : 0);
+    this.host.world.showRange(s ? s.x + 0.5 : 0, s ? s.z + 0.5 : 0, s ? this.host.sim.range(s) : 0);
     this.refresh();
   }
 
@@ -192,6 +200,11 @@ export class UI {
       else { const [x, z] = sectorCentre(s); this.closeTray(); this.host.world.rig.goTo(x, z, 40); }
     }
     if (a === 'visit') { const [x, z] = sectorCentre(this.sector); this.closeTray(); this.host.world.rig.goTo(x, z, 45); }
+    if (a === 'improve') {
+      const s = sim.structs[this.structId], why = s ? sim.improve(s) : '';
+      if (why) this.say(why, 'bad');
+      this.select(this.structId);
+    }
     if (a === 'clear') {
       const s = sim.structs[this.structId];
       if (s) sim.apply(sim.plan('clear', s.x, s.z, s.x, s.z));
@@ -224,6 +237,7 @@ export class UI {
     this.refresh();
     const { sim } = this.host;
     if (sim.over && $('#modal').hidden) this.showFallen();
+    if (sim.won && sim.report && sim.report !== this.reportShown) { this.reportShown = sim.report; this.showWon(); }
     if (sim.report && sim.report !== this.reportShown) { this.reportShown = sim.report; this.showReport(); }
   }
 
@@ -245,6 +259,10 @@ export class UI {
       title.textContent = `Siege ${sim.siege + 1}`;
       note.textContent = `${p.left.toLocaleString('en')} of ${p.sent.toLocaleString('en')} creatures left`;
       fill.style.width = `${(p.left / Math.max(1, p.sent)) * 100}%`;
+    } else if (sim.won) {
+      title.textContent = 'The hive is dead';
+      note.textContent = `${sim.siege} sieges survived`;
+      fill.style.width = '0';
     } else {
       title.textContent = `Siege ${sim.siege + 1} in ${left < 1 ? 'under a day' : `${Math.ceil(left)} days`}`;
       note.textContent = `about ${sim.nextSize.toLocaleString('en')} creatures`;
@@ -264,19 +282,21 @@ export class UI {
   /** One suggestion at a time, most pressing first. */
   private advice(): string {
     const { sim } = this.host;
-    let towers = 0, dark = 0, walls = 0, plots = 0;
+    let towers = 0, dark = 0, dry = 0, walls = 0, plots = 0;
     const kinds: Partial<Record<Kind, number>> = {};
     for (const s of sim.structs) {
       if (!s) continue;
       kinds[s.kind] = (kinds[s.kind] ?? 0) + 1;
-      if (KINDS[s.kind].power) { towers++; if (s.power <= 0) dark++; }
+      if (s.kind in WEAPONS) { towers++; if (s.power <= 0) dark++; if (sim.usesAmmo(s) && s.ammo < 0.1) dry++; }
       if (s.kind === 'wall') walls++;
     }
     for (let i = 0; i < sim.zone.length; i++) if (sim.zone[i] && !sim.at[i]) plots++;
     if (dark) return `${dark} ${dark === 1 ? 'tower has' : 'towers have'} no power and cannot fire. Connect them by road to a plant.`;
+    if (dry) return `${dry} ${dry === 1 ? 'tower is' : 'towers are'} out of ammo. ${sim.policies.curfew || sim.traffic.flow > 0.8 ? 'A depot closer to them would help.' : 'Traffic is holding up deliveries: try a siege curfew or an avenue.'}`;
     if (sim.attacking) return this.speed > 0.5 ? 'Pause or slow down any time. You can still build.' : 'You can build while time is slowed or stopped.';
     if (sim.demandPower > sim.supply - 1) return 'The town is out of power, so it has stopped growing. Add a turbine or a coal plant.';
     if (towers < 3) return 'The red line is the route the horde will take. Put towers beside it.';
+    if (sim.traffic.flow < 0.6) return 'Traffic is jammed, which costs you income. Widen the red roads into avenues.';
     const w = sim.want;
     if (plots < 6) {
       if (w.home >= w.work && w.home >= w.shop && w.home > 0) return 'People want to move in. Zone more homes beside a road.';
@@ -285,7 +305,9 @@ export class UI {
     }
     if (sim.hive.climb > 0.05 && !kinds.arc) return 'Climbers go straight over walls. Arc towers behind the wall catch them.';
     if (sim.siege > 0 && walls < 5) return 'Walls make the horde bunch up. Build them inside your towers\u2019 range.';
-    if (sim.siege > 1 && sim.money > 2500) return 'You can afford an outpost. Go to the sector view and tap a neighbouring sector.';
+    if (sim.siege > 0 && TECHS.some((t) => !sim.techProblem(t.id))) return 'You can afford new research. Tap the flag.';
+    if (!sim.strikeProblem()) return 'You are ready to strike the hive. Tap the flag.';
+    if (sim.siege > 1 && sim.money > 2500 && sim.owners.filter((o) => o === Owner.City).length < 4) return 'You can afford an outpost. Go to the sector view and tap a neighbouring sector.';
     return '';
   }
 
@@ -298,7 +320,7 @@ export class UI {
         zoneHome: [sim.want.home, '#6cbf5f'], zoneShop: [sim.want.shop, '#4d9fd6'], zoneWork: [sim.want.work, '#e3b23c'],
       };
       if (g.tools.length > 1)
-        html += `<div class="cards">${g.tools.map((c) => {
+        html += `<div class="cards ${g.tools.length > 4 ? 'many' : ''}">${g.tools.map((c) => {
           const d = want[c.tool];
           const bar = d ? `<meter-bar title="Demand"><i style="--c:${d[1]};width:${Math.round(Math.max(0, Math.min(1, d[0] / (30 + sim.people * 0.15))) * 100)}%"></i></meter-bar>` : '';
           return `<button data-tool="${c.tool}" class="${this.tool === c.tool ? 'on' : ''}">${icon(c.icon)}${c.name}<small>${c.note}</small>${bar}</button>`;
@@ -330,14 +352,21 @@ export class UI {
     const make = sim.output(s), use = sim.usage(s);
     if (make) lines.push(`Makes ${make} power.`);
     if (def.power) lines.push(s.power <= 0 ? `Needs ${use} power and has none, so it cannot fire.` : s.power < 0.99 ? `Only ${Math.round(s.power * 100)}% powered, so it fires slowly.` : `Uses ${use} power.`);
+    if (sim.usesAmmo(s)) {
+      lines.push(`Ammo ${Math.round(s.ammo * 100)}%.`);
+      if (sim.traffic.supplyRate(sim, s) <= 0) lines.push('No depot can reach it by road.');
+    }
+    if (s.kind === 'depot') lines.push(s.power > 0 ? 'Sends ammo to every tower it can reach by road.' : 'Closed: it has no power.');
     if (s.kind === 'wall') lines.push('Holds back anything that cannot climb.');
     if (s.kind === 'gate') lines.push('Lets traffic through. Weaker than a wall.');
     if (s.kind === 'hall') lines.push('If it falls, the city falls.');
     if (s.kind === 'outpost') lines.push('Holds this sector for you.');
     lines.push(`Condition ${Math.ceil((s.hp / s.max) * 100)}%.`);
+    const tower = s.kind in WEAPONS, cost = sim.towerCost(s);
+    const improve = tower && s.level < MAX_TOWER ? `<button class="btn" data-do="improve" ${sim.money < cost ? 'disabled' : ''}>Improve, ${money(cost)}</button>` : '';
     const fixed = s.kind === 'hall' || s.kind === 'outpost';
-    return `<div class="info" style="padding:2px 4px"><header><h2>${def.name}${isZoned(s.kind) ? `, level ${s.level}` : ''}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
-      <p>${lines.join(' ')}</p>${fixed ? '' : `<div class="actions"><button class="btn plain" data-do="clear">Clear it</button></div>`}</div>`;
+    return `<div class="info" style="padding:2px 4px"><header><h2>${def.name}${isZoned(s.kind) || tower ? `, level ${s.level}` : ''}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
+      <p>${lines.join(' ')}</p>${fixed ? '' : `<div class="actions">${improve}<button class="btn plain" data-do="clear">Clear it</button></div>`}</div>`;
   }
 
   private sectorCard(s: number): string {
@@ -393,19 +422,60 @@ export class UI {
       <ul><li>Drag to move, pinch to zoom, twist to turn. Zoom right out to see the sectors.</li>
       <li>Roads carry your power. The horde follows them too.</li>
       <li>Towers need power. A blackout silences them.</li>
-      <li>The hive learns. Rely on walls and it will learn to climb them.</li></ul>
+      <li>The hive answers whatever hurts it most. Mix your defences.</li></ul>
       <button class="btn" data-m="close">Start building</button>`, () => {});
   }
 
+  private traits(now: Record<Trait, number>, was?: Record<Trait, number>): string {
+    const names: [Trait, string][] = [['climb', 'Climbers'], ['shell', 'Shellbacks'], ['run', 'Runners']];
+    return `<div class="list">${names.map(([t, n]) => {
+      const a = Math.round(now[t] * 100), up = was && a > Math.round(was[t] * 100) ? '+' : '', d = was ? a - Math.round(was[t] * 100) : 0;
+      return `<div class="trait"><span>${n}</span><div class="gauge"><i style="width:${a}%"></i></div><b>${a}%</b></div>${d ? `<small>${up}${d} since the last siege</small>` : ''}`;
+    }).join('')}</div>`;
+  }
+
+  /** Research, policies and the strike, all in one place. */
+  private showCity() {
+    const { sim } = this.host, next = AGES[sim.age + 1];
+    const row = (id: string, name: string, text: string, right: string, off: boolean, on = false) =>
+      `<button data-m="${id}" class="${on ? 'on' : ''}" ${off ? 'disabled' : ''}><span>${name}<small>${text}</small></span><em>${right}</em></button>`;
+    const why = sim.strikeProblem();
+    this.open(`${this.head(AGES[sim.age].name)}
+      <p>${next ? `Becomes a ${next.name.toLowerCase()} at ${next.people.toLocaleString('en')} people, which opens more research.` : 'All research is open.'}</p>
+      <h3>Policies</h3><div class="list">${POLICIES.map((p) => row(`p:${p.id}`, p.name, p.text, sim.policies[p.id] ? 'On' : 'Off', false, sim.policies[p.id])).join('')}</div>
+      <h3>Research</h3><div class="list">${TECHS.map((t) => {
+        const has = sim.techs.has(t.id), no = sim.techProblem(t.id);
+        return row(`t:${t.id}`, t.name, t.text, has ? 'Known' : sim.age < t.age ? no : money(t.cost), !!no, has);
+      }).join('')}</div>
+      <h3>Strike the hive</h3>
+      <p>${sim.won ? 'It is dead.' : `It can take ${sim.hive.hearts} more ${sim.hive.hearts === 1 ? 'strike' : 'strikes'}. Each one brings a bigger siege straight away, and counts once you survive it.${why ? ` ${why}.` : ''}`}</p>
+      ${sim.won ? '' : `<button class="btn hive" data-m="strike" ${why ? 'disabled' : ''}>Launch a strike, ${money(STRIKE_COST)}</button>`}`, (a) => {
+      if (a === 'strike') { this.closeModal(); const no = sim.strike(); if (no) this.say(no, 'bad'); return; }
+      const top = $('#modal').scrollTop, [kind, id] = a.split(':');
+      if (kind === 'p') sim.setPolicy(id as PolicyId, !sim.policies[id as PolicyId]);
+      if (kind === 't') { const no = sim.research(id as TechId); if (no) this.say(no, 'bad'); }
+      this.showCity();
+      $('#modal').scrollTop = top;
+    });
+  }
+
+  private showWon() {
+    const { sim } = this.host;
+    this.open(`<h2>The hive is dead</h2>
+      <p>It took ${HIVE_HEARTS} strikes and ${sim.siege} sieges, and ${sim.people.toLocaleString('en')} people are still here to see it.</p>
+      <div class="actions"><button class="btn" data-m="close">Keep building in peace</button><button class="btn plain" data-m="new">Start a new town</button></div>`, () => { this.closeModal(); this.host.newTown(); });
+  }
+
   private showHive() {
-    const { sim } = this.host, pct = Math.round(sim.hive.climb * 100);
+    const { sim } = this.host;
     const extra = Math.round((sim.wasteTotal / 250) * 100);
     this.open(`${this.head('What the hive knows')}
       <p>${sim.hive.note}</p>
-      <div><p><b>Climbers in the next horde: ${pct}%</b></p><div class="gauge"><i style="width:${pct}%"></i></div></div>
+      <p><b>Specially bred for the next horde</b></p>${this.traits(sim.hive)}
+      <p>Climbers cross walls. Shellbacks shrug off guns. Runners outpace mortars. Arc towers hurt all of them.</p>
       <p>The next siege brings about ${sim.nextSize.toLocaleString('en')} creatures. Your city\u2019s waste adds ${extra}% to that.</p>
       <div class="actions"><button class="btn" data-m="close">Back to the city</button>
-      ${sim.attacking ? '' : '<button class="btn plain" data-m="now">Start the siege now</button>'}</div>`, () => {
+      ${sim.attacking || sim.won ? '' : '<button class="btn plain" data-m="now">Start the siege now</button>'}</div>`, () => {
       this.closeModal();
       sim.callSiege();
     });
@@ -415,13 +485,13 @@ export class UI {
     const { sim } = this.host;
     this.open(`${this.head('Menu')}<div class="menu">
       <button class="btn plain" data-m="help">How to play</button>
-      ${sim.attacking ? '' : '<button class="btn plain" data-m="stress">Stress test: send 3,000 creatures</button>'}
+      ${sim.attacking || sim.won ? '' : '<button class="btn plain" data-m="stress">Stress test: send 3,000 creatures</button>'}
       <button class="btn plain" data-m="new">Start a new town</button></div>
       <p>The town saves itself in this browser between sieges.</p>`, (a) => {
       if (a === 'help') this.showWelcome();
       if (a === 'stress') { this.closeModal(); sim.callSiege(3000); }
       if (a === 'new')
-        this.open(`${this.head('Start a new town?')}<p>The current town will be lost.</p><div class="actions">
+        this.open(`${this.head('Start a new town?')}<p>You will get a new map, and the current town will be lost.</p><div class="actions">
           <button class="btn hive" data-m="yes">Start again</button><button class="btn plain" data-m="close">Keep this town</button></div>`,
           () => { this.closeModal(); this.host.newTown(); });
     });
@@ -429,10 +499,11 @@ export class UI {
 
   private showReport() {
     const { sim } = this.host, r = sim.report!, cost = sim.rebuildCost;
-    const before = Math.round(r.climbBefore * 100), after = Math.round(r.climbAfter * 100);
-    this.open(`${this.head(`Siege ${r.n} is over`)}
+    const total = r.damage.gun + r.damage.arc + r.damage.mortar || 1, part = (n: number) => Math.round((n / total) * 100);
+    this.open(`${this.head(`Siege ${r.n} is over`)}${r.strike ? `<p><b>The strike worked.</b> ${sim.hive.hearts} more to kill the hive.</p>` : ''}
       <p><b>${r.killed.toLocaleString('en')}</b> of ${r.sent.toLocaleString('en')} creatures killed. ${r.lost ? `You lost ${r.lost} ${r.lost === 1 ? 'building' : 'buildings'}${r.lostPeople ? `, and ${r.lostPeople.toLocaleString('en')} people have fled` : ''}.` : 'Nothing was destroyed.'}</p>
-      <div><p><b>${after > before ? `The hive adapted: climbers go from ${before}% to ${after}%` : after < before ? `Climbers drop from ${before}% to ${after}%` : `Climbers stay at ${after}%`}</b></p><div class="gauge"><i style="width:${after}%"></i></div></div>
+      <p>Guns did ${part(r.damage.gun)}% of the damage, arcs ${part(r.damage.arc)}% and mortars ${part(r.damage.mortar)}%.</p>
+      <p><b>How the hive is changing</b></p>${this.traits(r.after, r.before)}
       <p>${sim.hive.note}</p>
       <div class="actions">${cost ? `<button class="btn" data-m="rebuild">Rebuild defences, ${money(cost)}</button>` : ''}
       <button class="btn ${cost ? 'plain' : ''}" data-m="close">Carry on</button></div>`, () => {

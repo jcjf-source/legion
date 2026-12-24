@@ -41,7 +41,7 @@ export class HordeView {
   mesh: THREE.Mesh;
   private geo = new THREE.InstancedBufferGeometry();
   private where = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CREATURES * 4), 4); // x, y, z, heading
-  private look = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CREATURES * 2), 2); // phase, climber
+  private look = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CREATURES * 2), 2); // phase, breed
   private yaw = new Float32Array(MAX_CREATURES);
   private ids = new Int32Array(MAX_CREATURES);
   private lift = new Float32Array(MAX_CREATURES);
@@ -71,13 +71,22 @@ export class HordeView {
           p.z += cos(ph) * leg * 0.07;
           p.y += abs(sin(ph * 0.5)) * 0.03 * (1.0 - abs(leg));
           // Climbers are longer and leaner, and pale enough to pick out in a crowd.
-          p.xz *= mix(vec2(1.0), vec2(1.2, 1.12), look.y);
-          float s = uScale * (0.85 + look.x * 0.4);
+          // Shellbacks are humped, runners slim, and breakers tower over everything.
+          float climber = step(0.5, look.y) * step(look.y, 1.5), shelled = step(1.5, look.y) * step(look.y, 2.5);
+          float runner = step(2.5, look.y) * step(look.y, 3.5), breaker = step(3.5, look.y);
+          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.3, 0.05) + runner * vec2(-0.3, 0.2);
+          p.y *= 1.0 + shelled * 0.45 + breaker * 0.25;
+          float s = uScale * (0.85 + look.x * 0.4) * (1.0 + breaker * 2.4 / max(1.0, uScale * 0.7) - runner * 0.12);
           float c = cos(where.w), n = sin(where.w);
           mat3 r = mat3(c, 0.0, -n, 0.0, 1.0, 0.0, n, 0.0, c);
           vec3 w = r * p * s + where.xyz;
           vec3 nn = r * normal;
-          vec3 base = mix(color, color * 0.5 + vec3(0.52, 0.42, 0.2), look.y * (1.0 - glow));
+          vec3 base = color;
+          float body = 1.0 - glow;
+          base = mix(base, color * 0.5 + vec3(0.52, 0.42, 0.2), climber * body);
+          base = mix(base, color * 0.4 + vec3(0.2, 0.3, 0.36), shelled * body);
+          base = mix(base, color * 0.5 + vec3(0.6, 0.12, 0.03), runner * body);
+          base = mix(base, color + vec3(0.16, 0.0, 0.03), breaker * body);
           vC = base * (uSky * (0.65 + 0.35 * nn.y) + uSunColor * max(0.0, dot(nn, uSun))) + base * glow * 1.3;
           gl_Position = projectionMatrix * viewMatrix * vec4(w, 1.0);
         }`,
@@ -114,7 +123,7 @@ export class HordeView {
       w[i * 4 + 2] = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
       w[i * 4 + 3] = this.yaw[i];
       l[i * 2] = (sim.cid[i] * 0.618034) % 1;
-      l[i * 2 + 1] = sim.climbs[i];
+      l[i * 2 + 1] = sim.breed[i];
     }
     this.where.clearUpdateRanges();
     this.where.addUpdateRange(0, n * 4);

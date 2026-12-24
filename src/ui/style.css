@@ -59,6 +59,7 @@ b, h2, strong { font-weight: 700; }
 #tray { padding: 10px; display: grid; gap: 8px; }
 .cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
 .cards button { display: grid; justify-items: center; align-content: start; gap: 2px; padding: 8px 4px; border-radius: 9px; background: var(--soft); font-size: 15px; line-height: 1.15; min-height: 78px; }
+.cards.many button { font-size: 14px; }
 .cards button small { font-size: 14px; color: var(--dim); }
 .cards .on { background: var(--city); color: #fff; }
 .cards .on small { color: #d8f3ef; }
@@ -78,13 +79,25 @@ b, h2, strong { font-weight: 700; }
 .info p, .sheet p { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-#modal { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; background: #1d2a2c80; overflow: auto; }
-.sheet { background: var(--paper); border-radius: 14px; padding: 18px; width: 100%; max-width: 440px; display: grid; gap: 12px; }
+#modal { position: fixed; inset: 0; display: flex; padding: 16px; background: #1d2a2c80; overflow: auto; }
+.sheet { margin: auto; background: var(--paper); border-radius: 14px; padding: 18px; width: 100%; max-width: 440px; display: grid; gap: 12px; }
 .sheet ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 .sheet .big { font-size: 34px; font-weight: 700; line-height: 1; color: var(--hive); }
 .gauge { height: 12px; border-radius: 6px; background: var(--soft); overflow: hidden; }
 .gauge i { display: block; height: 100%; background: var(--hive); }
 .menu { display: grid; gap: 8px; }
+.sheet h3 { margin: 6px 0 0; font-size: 17px; font-weight: 700; }
+.list { display: grid; gap: 6px; }
+.list button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 12px; border-radius: 9px; background: var(--soft); text-align: left; line-height: 1.2; }
+.list button:disabled { opacity: 1; color: var(--dim); }
+.list small { display: block; font-size: 14px; color: var(--dim); }
+.list em { flex: none; font-style: normal; font-weight: 700; max-width: 40%; text-align: right; }
+.list button:not(:disabled) em { color: var(--city); }
+.list .on { background: var(--city); color: #fff; }
+.list button.on:disabled { color: #fff; }
+.list button.on small, .list button.on em { color: #e4f6f3; }
+.trait { display: grid; grid-template-columns: 6.2em 1fr 3em; gap: 8px; align-items: center; }
+.trait b { text-align: right; font-variant-numeric: tabular-nums; }
 
 #labels div { position: fixed; left: 0; top: 0; text-align: center; pointer-events: none; font-weight: 700; font-size: 16px; line-height: 1.1; color: #fff; text-shadow: 0 1px 3px #1d2a2ccc, 0 0 8px #1d2a2c99; }
 #labels small { display: block; font-size: 13px; font-weight: 600; }

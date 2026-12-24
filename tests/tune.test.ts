@@ -13,7 +13,7 @@ const styles = [
 test.runIf(process.env.TUNE)('balance report', { timeout: 300000 }, () => {
   const lines = [`seed ${seed} ${JSON.stringify(styles[style])}`];
   const start = performance.now();
-  const end = play(seed, 9, styles[style], (s) => lines.push(s));
+  const end = play(seed, 12, styles[style], (s) => lines.push(s));
   lines.push(`${((performance.now() - start) / (end.time * 20)).toFixed(2)} ms per tick`);
   const g = new Sim(seed);
   g.callSiege(3000);

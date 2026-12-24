@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { HIVE_SECTOR, HOME_SECTOR, Owner, SECTORS, idx, sectorCentre } from '../src/sim/config';
+import { AVENUE_COST, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
 import { Sim } from '../src/sim/sim';
 import { build, play, run } from './bot';
@@ -12,7 +12,7 @@ const print = (g: Sim) =>
   JSON.stringify([g.count, [...g.cx.slice(0, g.count)], [...g.chp.slice(0, g.count)], g.money, g.save().structs]);
 
 describe('the map', () => {
-  test.each([1, 7, 21, 99, 1234])('seed %i: every sector can reach the town', (seed) => {
+  test.each([1, 7, 21, 99, 1234, 5150, 77777, 424242, 901234])('seed %i: every sector can reach the town', (seed) => {
     const g = new Sim(seed);
     for (let s = 0; s < SECTORS * SECTORS; s++) {
       const [x, z] = sectorCentre(s);
@@ -101,7 +101,7 @@ describe('the horde', () => {
     build(g, 'wall', hx + r, hz + r, hx - r, hz + r);
     build(g, 'wall', hx - r, hz + r, hx - r, hz - r);
     for (const [x, z] of [[11, 3], [10, 1], [9, 3], [8, 1], [7, 3], [6, 1], [3, -7], [1, -8], [3, -4], [3, -2]])
-      build(g, 'gun', hx + x, hz + z);
+      build(g, z % 3 ? 'arc' : 'mortar', hx + x, hz + z);
     for (let k = 0; k < 4; k++) build(g, 'coal', hx - 8 + k * 3, hz + 7);
     build(g, 'road', hx - 8, hz + 9, hx + 2, hz + 9);
     g.callSiege(200);
@@ -138,4 +138,107 @@ test('a sensible player survives the first three sieges', { timeout: 60000 }, ()
   const g = play(7, 3, { defend: true, walls: true });
   expect(g.over).toBe(false);
   expect(g.owners[HOME_SECTOR]).toBe(Owner.City);
+});
+
+/** A town with one long street and all the money it needs. */
+const rich = () => { const g = new Sim(7); g.money = 1e6; return g; };
+
+describe('traffic and ammo', () => {
+  test('an avenue replaces a road for the difference in price, and undo puts the road back', () => {
+    const g = new Sim(7), i = idx(hx + 8, hz + 2), before = g.money;
+    expect(build(g, 'avenue', hx + 8, hz + 2)).toBe('');
+    expect(before - g.money).toBe(AVENUE_COST - ROAD_COST);
+    expect(g.road[i]).toBe(2);
+    g.undo();
+    expect(g.road[i]).toBe(1);
+  });
+
+  test('a crowded street slows the city, and an avenue frees it', () => {
+    const flow = (avenue: boolean) => {
+      const g = rich();
+      for (const s of find(g, 'home')) { s.level = 3; s.power = 1; }
+      if (avenue) for (let x = -12; x <= 12; x++) build(g, 'avenue', hx + x, hz + 2);
+      if (avenue) for (const [a, b, c, d] of [[-10, -5, 2, -5], [-7, -5, -7, 2], [2, -9, 2, 10]]) build(g, 'avenue', hx + a, hz + b, hx + c, hz + d);
+      for (let k = 0; k < 30; k++) g.traffic.update(g);
+      return g.traffic.flow;
+    };
+    expect(flow(false)).toBeLessThan(0.95);
+    expect(flow(true)).toBeGreaterThan(flow(false));
+  });
+
+  test('towers refill by road, and not at all when cut off', () => {
+    const g = rich(), gun = find(g, 'gun')[0];
+    gun.ammo = 0;
+    run(g, 10);
+    expect(gun.ammo).toBeGreaterThan(0.05);
+    build(g, 'clear', hx + 6, hz + 2);
+    gun.ammo = 0;
+    run(g, 10);
+    expect(gun.ammo).toBe(0);
+  });
+});
+
+describe('the hive answers what hurts it', () => {
+  test('a town that leans on guns meets armour', () => {
+    const g = rich();
+    build(g, 'coal', hx - 8, hz + 4);
+    for (const x of [4, 5, 6, 7, 8, 9]) for (const z of [0, 1]) build(g, 'gun', hx + x, hz + z);
+    for (const z of [-8, -7, -6, -4, -3]) build(g, 'gun', hx + 3, hz + z);
+    g.callSiege(80);
+    let guard = 0;
+    while (g.attacking && !g.over && guard++ < 260) run(g, 1);
+    expect(g.over).toBe(false);
+    expect(g.report!.damage.gun).toBeGreaterThan(0);
+    expect(g.hive.shell).toBeGreaterThan(0.1);
+    expect(g.hive.climb).toBe(0);
+  });
+});
+
+describe('research, upgrades and the strike', () => {
+  test('research waits for the city to grow, then takes effect', () => {
+    const g = rich();
+    expect(g.research('expedition')).toContain('people');
+    build(g, 'wall', hx + 8, hz + 6);
+    const wall = find(g, 'wall')[0], before = wall.max;
+    expect(g.research('masonry')).toBe('');
+    expect(wall.max).toBeCloseTo(before * 1.6);
+    expect(g.research('masonry')).toBe('Known');
+  });
+
+  test('an improved tower reaches further and survives saving', () => {
+    const g = rich(), gun = find(g, 'gun')[0], reach = g.range(gun);
+    expect(g.improve(gun)).toBe('');
+    expect(g.range(gun)).toBeGreaterThan(reach);
+    const copy = Sim.load(JSON.parse(JSON.stringify(g.save())));
+    expect(find(copy, 'gun')[0].level).toBe(2);
+    expect(find(copy, 'gun')[0].max).toBeCloseTo(gun.max);
+  });
+
+  test('surviving every strike kills the hive and ends the sieges', () => {
+    const g = rich();
+    g.techs.add('expedition');
+    expect(g.strike()).toContain('Hold');
+    expect(g.claim(HOME_SECTOR + 1)).toBe('');
+    for (let n = 0; n < HIVE_HEARTS; n++) {
+      g.money = 1e6;
+      expect(g.strike()).toBe('');
+      // The fighting is covered above; here the horde simply dies.
+      for (let k = 0; k < 4000 && g.attacking; k++) { g.tick(); g.chp.fill(0); }
+    }
+    expect(g.won).toBe(true);
+    expect(g.nests()).toHaveLength(0);
+    run(g, 400);
+    expect(g.attacking).toBe(false);
+    expect(Sim.load(g.save()).won).toBe(true);
+  });
+
+  test('saves from the first version still load', () => {
+    const d = JSON.parse(JSON.stringify(new Sim(7).save()));
+    for (const k of ['avenues', 'techs', 'policies', 'won']) delete d[k];
+    d.hive = { climb: 0.3, note: 'old' };
+    const g = Sim.load(d);
+    expect(g.hive).toMatchObject({ climb: 0.3, shell: 0, run: 0, hearts: HIVE_HEARTS });
+    run(g, 5);
+    expect(KINDS.depot.stores).toBe(true);
+  });
 });

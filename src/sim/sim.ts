@@ -1,12 +1,15 @@
 import {
-  BRIDGE_COST, CREATURE, DAY, DT, FIRST_SIEGE_DAYS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE,
-  MAX_CREATURES, N, Owner, PATH, PEOPLE, ROAD_COST, SECTORS, SECTOR_DEFS, SHOP_JOBS, SIEGE_GAP_DAYS,
-  SIEGE_TIMEOUT, T, TAX, TILES, WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside,
-  sectorAt, sectorCentre, sectorsTouch, siegeBase,
+  AGES, AVENUE_COST, BREAKER_EVERY, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, FIRST_SIEGE_DAYS,
+  HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
+  MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SECTOR_DEFS, SHOP_JOBS,
+  SIEGE_GAP_DAYS, SIEGE_TIMEOUT, STRIKE_COST, STRIKE_SIZE, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
+  WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
+  siegeBase,
 } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
 import { makeTerrain } from './terrain';
+import { Traffic } from './traffic';
 
 export interface Struct {
   id: number;
@@ -21,6 +24,7 @@ export interface Struct {
   power: number; // 0..1
   cool: number;
   aim: number;
+  ammo: number; // 0..1
 }
 
 export type SimEvent =
@@ -28,7 +32,7 @@ export type SimEvent =
   | { k: 'arc'; pts: number[] }
   | { k: 'shell'; x: number; z: number; tx: number; tz: number; time: number }
   | { k: 'boom'; x: number; z: number }
-  | { k: 'die'; x: number; z: number; climber: boolean }
+  | { k: 'die'; x: number; z: number; breed: Breed }
   | { k: 'lost'; kind: Kind; x: number; z: number; size: number }
   | { k: 'msg'; text: string; tone: 'info' | 'good' | 'bad' };
 
@@ -38,13 +42,18 @@ export interface SiegeReport {
   sent: number;
   lost: number;
   lostPeople: number;
-  climbBefore: number;
-  climbAfter: number;
+  before: Record<Trait, number>;
+  after: Record<Trait, number>;
+  /** What did the work: share of the horde stopped by walls, and share of damage by weapon. */
   wallShare: number;
+  damage: Record<Weapon, number>;
+  strike: boolean;
 }
 
+export type Weapon = 'gun' | 'arc' | 'mortar';
+
 export type Tool =
-  | 'road' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
+  | 'road' | 'avenue' | 'depot' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
   | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar';
 
 export interface Plan {
@@ -56,7 +65,7 @@ export interface Plan {
 
 interface Lost { kind: Kind; x: number; z: number }
 
-interface UndoStep { structs: number[]; roads: number[]; zones: [number, number][]; walls: number[]; cost: number }
+interface UndoStep { structs: number[]; roads: [number, number][]; zones: [number, number][]; walls: number[]; cost: number }
 
 export interface SaveData {
   v: 1;
@@ -72,15 +81,25 @@ export interface SaveData {
   siege: number;
   nextSiege: number;
   lost: Lost[];
+  // Added after the first release, so older saves may lack them
+  avenues?: number[];
+  techs?: TechId[];
+  policies?: Record<PolicyId, boolean>;
+  won?: boolean;
 }
 
 interface Hive {
-  /** Share of the next horde that can climb walls. */
+  /** Shares of the next horde bred to climb walls, shrug off guns, and outrun mortars. */
   climb: number;
+  shell: number;
+  run: number;
+  /** Strikes it can still survive. */
+  hearts: number;
   /** What the hive has seen so far, shown to the player. */
   note: string;
 }
 
+const isWeapon = (k: Kind): k is Weapon => k === 'gun' || k === 'arc' || k === 'mortar';
 const isBarrier = (k: Kind) => k === 'wall' || k === 'gate';
 
 export class Sim {
@@ -99,6 +118,11 @@ export class Sim {
   time = 0;
   money = 5000;
   over = false;
+  won = false;
+  striking = false;
+  techs = new Set<TechId>();
+  policies: Record<PolicyId, boolean> = { curfew: false, conscription: false, rationing: false };
+  traffic = new Traffic();
 
   people = 0;
   jobs = 0;
@@ -109,15 +133,18 @@ export class Sim {
   want = { home: 0, shop: 0, work: 0 };
   wasteTotal = 0;
 
-  hive: Hive = { climb: 0, note: 'It has not tested you yet.' };
+  hive: Hive = { climb: 0, shell: 0, run: 0, hearts: HIVE_HEARTS, note: 'It has not tested you yet.' };
   siege = 0; // sieges survived so far
   nextSiege = FIRST_SIEGE_DAYS * DAY;
   attacking = false;
   attackStart = 0;
   private spawnLeft = 0;
   private spawnWait = 0;
+  private breakers = 0;
   private scouted = false;
-  private tally = { sent: 0, killed: 0, lost: 0, people: 0, walled: 0 };
+  private tally = { sent: 0, killed: 0, lost: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
+  /** Seconds that towers with a target in mind spent out of ammo this siege. */
+  dry = 0;
   report: SiegeReport | null = null;
   lost: Lost[] = [];
 
@@ -131,14 +158,14 @@ export class Sim {
   vz = new Float32Array(MAX_CREATURES);
   chp = new Float32Array(MAX_CREATURES);
   cid = new Int32Array(MAX_CREATURES);
-  climbs = new Uint8Array(MAX_CREATURES);
+  breed = new Uint8Array(MAX_CREATURES);
   onWall = new Uint8Array(MAX_CREATURES);
   walled = new Uint8Array(MAX_CREATURES); // has been stopped by a wall
   private nextCid = 1;
   private head = new Int32Array(TILES).fill(-1);
   private link = new Int32Array(MAX_CREATURES);
   crowd = new Uint16Array(TILES);
-  private shells: { x: number; z: number; t: number }[] = [];
+  private shells: { x: number; z: number; t: number; damage: number }[] = [];
 
   ground = new FlowField();
   climbing = new FlowField();
@@ -196,14 +223,19 @@ export class Sim {
   private addStruct(kind: Kind, x: number, z: number, level = 1): Struct {
     const def = KINDS[kind];
     const id = this.structs.length;
-    const max = def.hp * (isZoned(kind) ? 1 + (level - 1) * 0.8 : 1);
+    const max = this.maxHp(kind, level);
     const s: Struct = {
-      id, kind, x, z, size: def.size, hp: max, max, level, net: -1, power: 0, cool: 0, aim: hash01(id) * 6.28,
+      id, kind, x, z, size: def.size, hp: max, max, level, net: -1, power: 0, cool: 0, aim: hash01(id) * 6.28, ammo: 1,
     };
     this.structs.push(s);
     for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(x + dx, z + dz)] = id + 1;
     this.touch();
     return s;
+  }
+
+  private maxHp(kind: Kind, level: number): number {
+    const step = isZoned(kind) ? 0.8 : isWeapon(kind) ? TOWER_UP.hp : 0;
+    return KINDS[kind].hp * (1 + (level - 1) * step) * (isBarrier(kind) && this.techs.has('masonry') ? 1.6 : 1);
   }
 
   private removeStruct(s: Struct) {
@@ -245,7 +277,8 @@ export class Sim {
       else p.cost += cost;
     };
 
-    if (tool === 'road' || tool === 'wall') {
+    if (tool === 'road' || tool === 'avenue' || tool === 'wall') {
+      const lay = tool === 'avenue' ? 2 : 1, price = tool === 'avenue' ? AVENUE_COST : ROAD_COST;
       // An L: along the longer side first, so it follows the finger.
       const line: [number, number][] = [];
       const sx = Math.sign(x1 - x0), sz = Math.sign(z1 - z0);
@@ -261,11 +294,12 @@ export class Sim {
         if (!inside(x, z)) continue;
         const i = idx(x, z), t = this.terrain[i], s = this.structAt(x, z);
         const bad = this.groundProblem(x, z);
-        if (tool === 'road') {
-          if (this.road[i]) add(x, z, '', 0);
+        if (tool !== 'wall') {
+          if (this.road[i] >= lay) add(x, z, '', 0);
+          else if (this.road[i]) add(x, z, '', AVENUE_COST - ROAD_COST);
           else if (bad) add(x, z, bad, 0);
           else if (s && s.kind !== 'wall') add(x, z, 'A building is in the way', 0);
-          else add(x, z, '', t === T.Water || t === T.Ford ? BRIDGE_COST : ROAD_COST);
+          else add(x, z, '', t === T.Water || t === T.Ford ? BRIDGE_COST + price - ROAD_COST : price);
         } else {
           if (s && isBarrier(s.kind)) add(x, z, '', 0);
           else if (bad) add(x, z, bad, 0);
@@ -341,15 +375,15 @@ export class Sim {
     };
 
     switch (p.tool) {
-      case 'road':
+      case 'road': case 'avenue':
         for (const { x, z } of good) {
-          const i = idx(x, z);
-          if (this.road[i]) continue;
+          const i = idx(x, z), lay = p.tool === 'avenue' ? 2 : 1;
+          if (this.road[i] >= lay) continue;
           setZone(i, 0);
           const s = this.structAt(x, z);
-          this.road[i] = 1;
-          u.roads.push(i);
-          if (s) {
+          u.roads.push([i, this.road[i]]);
+          this.road[i] = lay;
+          if (s?.kind === 'wall') {
             this.removeStruct(s);
             this.addStruct('gate', x, z);
             u.walls.push(i);
@@ -415,7 +449,7 @@ export class Sim {
       const s = this.structAt(i % N, (i / N) | 0);
       if (s?.kind === 'gate') { this.removeStruct(s); this.addStruct('wall', i % N, (i / N) | 0); }
     }
-    for (const i of u.roads) this.road[i] = 0;
+    for (const [i, was] of u.roads) this.road[i] = was;
     for (const [i, k] of u.zones) {
       const s = this.structAt(i % N, (i / N) | 0);
       if (s && isZoned(s.kind)) this.removeStruct(s);
@@ -462,6 +496,94 @@ export class Sim {
     return '';
   }
 
+  towerCost(s: Struct): number {
+    return Math.round((KINDS[s.kind].cost * TOWER_UP.cost * s.level) / 10) * 10;
+  }
+
+  /** Improves a tower by one level. Returns a reason if it cannot. */
+  improve(s: Struct): string {
+    if (!isWeapon(s.kind)) return 'Only towers can be improved';
+    if (s.level >= MAX_TOWER) return 'Already at its best';
+    const cost = this.towerCost(s);
+    if (this.money < cost) return `Needs $${cost}`;
+    this.money -= cost;
+    const frac = s.hp / s.max;
+    s.level++;
+    s.max = this.maxHp(s.kind, s.level);
+    s.hp = s.max * frac;
+    this.undoStep = null;
+    this.touch();
+    this.refresh();
+    return '';
+  }
+
+  range(s: Struct): number {
+    if (!isWeapon(s.kind)) return 0;
+    const step = s.kind === 'mortar' ? 2 : 1;
+    return (WEAPONS[s.kind].range + (s.level - 1) * TOWER_UP.range * step) * (this.techs.has('optics') ? 1.15 : 1);
+  }
+
+  usesAmmo(s: Struct): boolean { return s.kind in MAGAZINE; }
+
+  /** Index into AGES that the city has grown into. */
+  get age(): number {
+    let a = 0;
+    while (a + 1 < AGES.length && this.people >= AGES[a + 1].people) a++;
+    return a;
+  }
+
+  setPolicy(id: PolicyId, on: boolean) {
+    this.policies[id] = on;
+    this.refresh();
+  }
+
+  techProblem(id: TechId): string {
+    const t = TECHS.find((x) => x.id === id)!;
+    if (this.techs.has(id)) return 'Known';
+    if (this.age < t.age) return `Needs ${AGES[t.age].people.toLocaleString('en')} people`;
+    if (this.money < t.cost) return `Needs $${t.cost.toLocaleString('en')}`;
+    return '';
+  }
+
+  research(id: TechId): string {
+    const why = this.techProblem(id);
+    if (why) return why;
+    this.money -= TECHS.find((x) => x.id === id)!.cost;
+    this.techs.add(id);
+    for (const s of this.structs) {
+      if (!s) continue;
+      const frac = s.hp / s.max;
+      s.max = this.maxHp(s.kind, s.level);
+      s.hp = s.max * frac;
+    }
+    this.undoStep = null;
+    this.touch();
+    this.refresh();
+    return '';
+  }
+
+  strikeProblem(): string {
+    if (this.won) return 'The hive is already dead';
+    if (!this.techs.has('expedition')) return 'Research the expedition force first';
+    if (this.attacking) return 'Wait until this siege is over';
+    let near = false;
+    this.owners.forEach((o, s) => { if (o === Owner.City && sectorsTouch(s, HIVE_SECTOR)) near = true; });
+    if (!near) return `Hold ${SECTOR_DEFS[HIVE_SECTOR - 1].name} or ${SECTOR_DEFS[HIVE_SECTOR + SECTORS].name} first`;
+    if (this.money < STRIKE_COST) return `Needs $${STRIKE_COST.toLocaleString('en')}`;
+    return '';
+  }
+
+  /** Attacks the hive, which answers at once with an outsized siege. Survive it and the strike counts. */
+  strike(): string {
+    const why = this.strikeProblem();
+    if (why) return why;
+    this.money -= STRIKE_COST;
+    this.callSiege(Math.min(MAX_CREATURES - 200, Math.round(this.nextSize * STRIKE_SIZE)));
+    this.striking = true;
+    this.say('The expedition is at the hive. Hold the city until it is done.', 'info');
+    return '';
+  }
+
   get rebuildCost() {
     return this.lost.reduce((n, l) => n + KINDS[l.kind].cost, 0);
   }
@@ -500,6 +622,7 @@ export class Sim {
 
   private refresh() {
     this.wire();
+    this.traffic.update(this);
     this.census();
     this.rebuildFlow();
   }
@@ -561,7 +684,9 @@ export class Sim {
   }
 
   usage(s: Struct): number {
-    return isZoned(s.kind) ? ZONE_POWER[s.level] : KINDS[s.kind].power ?? 0;
+    if (isZoned(s.kind)) return ZONE_POWER[s.level] * (this.policies.rationing ? 0.6 : 1);
+    const base = KINDS[s.kind].power ?? 0;
+    return isWeapon(s.kind) ? base * (1 + (s.level - 1) * TOWER_UP.power) * (this.techs.has('grid') ? 0.6 : 1) : base;
   }
 
   residents(s: Struct): number {
@@ -582,7 +707,7 @@ export class Sim {
         work += n;
         if (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'ore') ore += n;
       }
-      const w = (KINDS[s.kind].waste ?? 0) * (s.kind === 'work' ? s.level : 1);
+      const w = (KINDS[s.kind].waste ?? 0) * (s.kind === 'work' ? s.level : 1) * (this.techs.has('filters') ? 0.5 : 1);
       if (w > 0) {
         waste += w;
         const r = s.kind === 'coal' ? 9 : 4, cx = s.x + s.size / 2, cz = s.z + s.size / 2;
@@ -595,14 +720,17 @@ export class Sim {
       }
     }
     let roads = 0;
-    for (let i = 0; i < TILES; i++) roads += this.road[i];
+    for (let i = 0; i < TILES; i++) roads += this.road[i] === 2 ? 3 : this.road[i];
     const jobs = shop + work;
     const staffed = jobs ? Math.min(1, people / jobs) : 0;
     this.people = people;
     this.jobs = jobs;
     this.shopJobs = shop;
     this.wasteTotal = waste + people * 0.02;
-    this.income = homesLit * TAX.home + (shop * TAX.shop + (work + ore * 0.5) * TAX.work) * staffed - upkeep - roads * 0.15;
+    // Jams cost money: late workers and late goods.
+    const gross = (homesLit * TAX.home + (shop * TAX.shop + (work + ore * 0.5) * TAX.work) * staffed) * (0.35 + 0.65 * this.traffic.flow);
+    const kept = (this.policies.conscription ? 0.8 : 1) * (this.policies.curfew && this.attacking ? 0.5 : 1);
+    this.income = gross * kept - upkeep - roads * 0.15;
     // New arrivals come even without jobs at first, so a small town can always restart.
     this.want.home = jobs * 1.05 + 40 - people;
     this.want.shop = people * 0.4 + 6 - shop;
@@ -651,7 +779,7 @@ export class Sim {
     if (this.growthBlock(s)) return;
     const frac = s.hp / s.max;
     s.level++;
-    s.max = KINDS[s.kind].hp * (1 + (s.level - 1) * 0.8);
+    s.max = this.maxHp(s.kind, s.level);
     s.hp = s.max * frac;
     this.touch();
   }
@@ -660,6 +788,7 @@ export class Sim {
   growthBlock(s: Struct): string {
     if (s.level >= 3) return 'Fully grown';
     if (s.power <= 0) return 'No power';
+    if (this.policies.rationing) return 'Held back by power rationing';
     if (s.kind === 'home' && this.waste[idx(s.x, s.z)] > 0.35) return 'Too much pollution nearby';
     if (this.people < LEVEL_PEOPLE[s.level]) return `Grows once the city reaches ${LEVEL_PEOPLE[s.level]} people`;
     if (s.hp < s.max * 0.9) return 'Damaged';
@@ -706,7 +835,7 @@ export class Sim {
     const goals = new Map<number, number>();
     for (let i = 0; i < TILES; i++) {
       const t = this.terrain[i];
-      let c = this.road[i] ? PATH.road
+      let c = this.road[i] === 2 ? PATH.avenue : this.road[i] ? PATH.road
         : t === T.Grass ? PATH.grass : t === T.Forest ? PATH.forest : t === T.Ford ? PATH.ford : 0;
       let cc = c;
       const v = this.at[i];
@@ -730,7 +859,7 @@ export class Sim {
     this.climbing.build(climb, climbSolid, goals);
   }
 
-  private spawn(n: number, hpMul = 1) {
+  private spawn(n: number, breaker = false) {
     const nests = this.nests();
     for (let k = 0; k < n && this.count < MAX_CREATURES; k++) {
       const [sx, sz] = sectorCentre(nests[this.rng.int(nests.length)]);
@@ -739,8 +868,11 @@ export class Sim {
       this.cx[i] = this.px[i] = sx + Math.cos(a) * r;
       this.cz[i] = this.pz[i] = sz + Math.sin(a) * r;
       this.vx[i] = this.vz[i] = 0;
-      this.climbs[i] = this.rng.next() < this.hive.climb ? 1 : 0;
-      this.chp[i] = CREATURE.hp * hpMul * (1 + this.siege * CREATURE.hpGrowth) * (this.climbs[i] ? CREATURE.climberHp : 1);
+      const roll = this.rng.next(), h = this.hive;
+      const b = breaker ? Breed.Breaker : roll < h.climb ? Breed.Climber
+        : roll < h.climb + h.shell ? Breed.Shelled : roll < h.climb + h.shell + h.run ? Breed.Runner : Breed.Plain;
+      this.breed[i] = b;
+      this.chp[i] = CREATURE.hp * (1 + this.siege * CREATURE.hpGrowth) * BREEDS[b].hp;
       this.cid[i] = this.nextCid++;
       this.onWall[i] = this.walled[i] = 0;
     }
@@ -748,13 +880,15 @@ export class Sim {
 
   /** Starts the next siege now, optionally with a given number of creatures. */
   callSiege(size?: number) {
-    if (this.attacking || this.over) return;
+    if (this.attacking || this.over || this.won) return;
     this.attacking = true;
     this.attackStart = this.time;
     this.spawnLeft = size ?? this.nextSize;
     this.spawnWait = 0;
     // Scouts still on the map count as part of the siege.
-    this.tally = { sent: this.spawnLeft + this.count, killed: 0, lost: 0, people: 0, walled: 0 };
+    this.tally = { sent: this.spawnLeft + this.count, killed: 0, lost: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
+    this.dry = 0;
+    this.breakers = this.siege + 1 >= BREAKER_FROM ? Math.floor(this.spawnLeft / BREAKER_EVERY) : 0;
     this.report = null;
     this.say(`Siege ${this.siege + 1}: ${this.spawnLeft.toLocaleString('en')} creatures are leaving the hive.`, 'bad');
   }
@@ -764,20 +898,52 @@ export class Sim {
     this.siege++;
     this.nextSiege = this.time + SIEGE_GAP_DAYS * DAY;
     this.scouted = false;
-    const before = this.hive.climb;
+    const { climb, shell, run } = this.hive;
     const share = this.tally.sent ? this.tally.walled / this.tally.sent : 0;
-    if (share > 0.12) {
-      this.hive.climb = Math.min(0.85, before + 0.1 + share * 0.25);
-      this.hive.note = `Your walls stopped ${Math.round(share * 100)}% of the last horde, so it is growing climbers.`;
-    } else if (before > 0) {
-      this.hive.climb = Math.max(0, before - 0.12);
-      this.hive.note = 'Walls barely slowed it, so it is losing interest in climbing.';
-    } else this.hive.note = 'It walked straight in. It sees no need to change yet.';
+    this.learn(share, this.tally.damage);
     this.report = {
-      n: this.siege, killed: this.tally.killed, sent: this.tally.sent, lost: this.tally.lost,
-      lostPeople: this.tally.people, climbBefore: before, climbAfter: this.hive.climb, wallShare: share,
+      n: this.siege, killed: this.tally.killed, sent: this.tally.sent, lost: this.tally.lost, lostPeople: this.tally.people,
+      before: { climb, shell, run }, after: { climb: this.hive.climb, shell: this.hive.shell, run: this.hive.run },
+      wallShare: share, damage: { ...this.tally.damage }, strike: this.striking,
     };
-    if (this.siege % 2 === 0) this.spreadBlight();
+    if (this.striking) {
+      this.striking = false;
+      this.hive.hearts--;
+      if (this.hive.hearts <= 0) this.winGame();
+      else this.say(`The strike hit home. ${this.hive.hearts} more will kill the hive.`, 'good');
+    }
+    if (!this.won && this.siege % 2 === 0) this.spreadBlight();
+  }
+
+  private winGame() {
+    this.won = true;
+    this.owners.forEach((o, s) => { if (o === Owner.Hive) this.owners[s] = Owner.None; });
+    this.touch();
+    this.say('The hive is dead.', 'good');
+  }
+
+  /** The hive answers whichever single thing hurt it most. Spread the work evenly and it learns nothing. */
+  private learn(share: number, hits: Record<Weapon, number>) {
+    const h = this.hive, total = hits.gun + hits.arc + hits.mortar || 1;
+    const pressure: [Trait, number][] = [
+      ['climb', share / 0.2], ['shell', hits.gun / total / 0.4], ['run', hits.mortar / total / 0.7],
+    ];
+    pressure.sort((a, b) => b[1] - a[1]);
+    const [top, force] = pressure[0];
+    const pct = (n: number) => `${Math.round(n * 100)}%`;
+    for (const [t] of pressure) if (t !== top || force < 0.8) h[t] = Math.max(0, h[t] - 0.05);
+    if (force < 0.8) {
+      h.note = share + hits.gun + hits.mortar + hits.arc <= 0
+        ? 'It walked straight in. It sees no need to change yet.'
+        : 'No single defence stood out, so it learned nothing new. Its old tricks are fading.';
+      return;
+    }
+    h[top] += 0.08 + 0.08 * Math.min(2, force);
+    const sum = h.climb + h.shell + h.run;
+    if (sum > MAX_BRED) for (const [t] of pressure) h[t] *= MAX_BRED / sum;
+    h.note = top === 'climb' ? `Your walls stopped ${pct(share)} of the last horde, so it is breeding climbers.`
+      : top === 'shell' ? `Guns did ${pct(hits.gun / total)} of the damage, so it is growing armoured shells. Arcs and mortars still hurt them.`
+      : `Mortars did ${pct(hits.mortar / total)} of the damage, so it is breeding runners that outpace the shells. Guns and arcs still hurt them.`;
   }
 
   private spreadBlight() {
@@ -812,9 +978,11 @@ export class Sim {
       this.slow -= 1;
       if (!this.attacking) {
         this.grow();
-        this.repair();
-      }
+        this.repair(0.025);
+      } else if (this.techs.has('crews')) this.repair(0.008);
       this.wire();
+      this.traffic.update(this);
+      this.resupply();
       this.census();
     } else if (this.wiringDirty) this.wire();
 
@@ -823,19 +991,23 @@ export class Sim {
     if (this.flowDirty && this.flowAge > (this.count || this.attacking ? 0.5 : 3)) this.rebuildFlow();
 
     if (!this.attacking) {
-      if (!this.scouted && this.nextSiege - this.time < 1.6 * DAY) {
+      if (!this.won && !this.scouted && this.nextSiege - this.time < 1.6 * DAY) {
         this.scouted = true;
         this.spawn(5);
-        this.say(this.hive.climb > 0.05 ? 'Scouts sighted. Some of them have climbing claws.' : 'Scouts sighted near the hive.', 'info');
+        this.say(this.hive.climb > 0.05 ? 'Scouts sighted. Some of them have climbing claws.' : this.hive.shell > 0.05 ? 'Scouts sighted. Some of them are armoured.' : this.hive.run > 0.05 ? 'Scouts sighted. Some of them are very fast.' : 'Scouts sighted near the hive.', 'info');
       }
-      if (this.time >= this.nextSiege) this.callSiege();
+      if (!this.won && this.time >= this.nextSiege) this.callSiege();
     } else {
       this.spawnWait -= DT;
       if (this.spawnLeft > 0 && this.spawnWait <= 0) {
         this.spawnWait = 0.25;
         const n = Math.min(this.spawnLeft, Math.max(2, Math.ceil(this.tally.sent / 60)));
         this.spawnLeft -= n;
-        this.spawn(n);
+        // Breakers walk in the middle of the column, with cover ahead of them.
+        const due = this.breakers > 0 && this.spawnLeft < this.tally.sent * 0.7 ? 1 : 0;
+        this.breakers -= due;
+        this.spawn(n - due);
+        if (due) this.spawn(1, true);
       }
       if (this.time - this.attackStart > SIEGE_TIMEOUT) {
         while (this.count) this.drop(this.count - 1);
@@ -850,8 +1022,14 @@ export class Sim {
     if (this.attacking && this.spawnLeft <= 0 && this.count === 0) this.endSiege();
   }
 
-  private repair() {
-    for (const s of this.structs) if (s && s.hp < s.max) s.hp = Math.min(s.max, s.hp + s.max * 0.025);
+  private repair(share: number) {
+    for (const s of this.structs) if (s && s.hp < s.max) s.hp = Math.min(s.max, s.hp + s.max * share);
+  }
+
+  private resupply() {
+    const rate = RESUPPLY * (this.techs.has('drills') ? 1.5 : 1);
+    for (const s of this.structs)
+      if (s && s.ammo < 1 && this.usesAmmo(s)) s.ammo = Math.min(1, s.ammo + rate * this.traffic.supplyRate(this, s));
   }
 
   private moveCreatures() {
@@ -868,7 +1046,7 @@ export class Sim {
       px[i] = cx[i];
       pz[i] = cz[i];
       const x = cx[i] | 0, z = cz[i] | 0, t = z * N + x;
-      const climber = this.climbs[i] === 1;
+      const kind = this.breed[i], stats = BREEDS[kind], climber = kind === Breed.Climber;
       const field = climber ? this.climbing : this.ground;
       let to = field.next[t];
       if (field.dist[t] === UNREACHED) to = -1;
@@ -893,8 +1071,9 @@ export class Sim {
         gx /= l;
         gz /= l;
       }
-      let speed = CREATURE.speed * (0.85 + 0.3 * hash01(this.cid[i] + 31));
+      let speed = CREATURE.speed * stats.speed * (0.85 + 0.3 * hash01(this.cid[i] + 31));
       if (!this.road[t]) speed *= this.terrain[t] === T.Grass ? 0.7 : 0.5;
+      else if (this.road[t] === 2) speed *= 1.15;
       if (this.onWall[i]) speed *= CREATURE.climbSpeed;
 
       if (target) {
@@ -902,7 +1081,7 @@ export class Sim {
         const reach = target.size / 2 + 0.75;
         if (Math.max(Math.abs(dx), Math.abs(dz)) < reach) {
           speed *= 0.15;
-          this.hurt(target, CREATURE.dps * DT);
+          this.hurt(target, CREATURE.dps * stats.dps * DT);
           if (isBarrier(target.kind) && !this.walled[i]) { this.walled[i] = 1; this.tally.walled++; }
         }
       }
@@ -970,7 +1149,7 @@ export class Sim {
   private drop(i: number) {
     const j = --this.count;
     if (i === j) return;
-    for (const a of [this.cx, this.cz, this.px, this.pz, this.vx, this.vz, this.chp, this.cid, this.climbs, this.onWall, this.walled])
+    for (const a of [this.cx, this.cz, this.px, this.pz, this.vx, this.vz, this.chp, this.cid, this.breed, this.onWall, this.walled])
       a[i] = a[j];
   }
 
@@ -993,41 +1172,54 @@ export class Sim {
     return out;
   }
 
+  private wound(i: number, amount: number, by: Weapon) {
+    const b = BREEDS[this.breed[i]];
+    const dealt = Math.min(this.chp[i], amount * (by === 'gun' ? b.gun : by === 'mortar' ? b.mortar : 1));
+    this.chp[i] -= dealt;
+    this.tally.damage[by] += Math.max(0, dealt);
+  }
+
   private hits: number[] = [];
 
   private fire() {
+    const haste = this.policies.conscription ? 1.25 : 1;
     if (this.count) {
       // The lists were built before movement; creatures move under a seventh of a tile per tick, so they still hold.
       for (const s of this.structs) {
         if (!s || (s.kind !== 'gun' && s.kind !== 'arc' && s.kind !== 'mortar')) continue;
-        s.cool -= DT * s.power;
-        if (s.cool > 0 || s.power <= 0) continue;
+        s.cool -= DT * s.power * haste;
+        if (s.cool > 0 || s.power <= 0 || (s.kind !== 'arc' && s.ammo <= 0)) {
+          if (s.ammo <= 0 && s.cool <= 0) this.dry += DT;
+          continue;
+        }
+        const range = this.range(s), might = 1 + (s.level - 1) * TOWER_UP.damage;
         const x = s.x + 0.5, z = s.z + 0.5;
         if (s.kind === 'gun') {
           const w = WEAPONS.gun;
-          const [i] = this.nearest(x, z, w.range, 0, this.hits, 1);
+          const [i] = this.nearest(x, z, range, 0, this.hits, 1);
           if (i === undefined) { s.cool = 0.15; continue; }
           s.cool = w.cooldown;
           s.aim = Math.atan2(this.cx[i] - x, this.cz[i] - z);
-          this.chp[i] -= w.damage;
+          s.ammo = Math.max(0, s.ammo - 1 / MAGAZINE.gun);
+          this.wound(i, w.damage * might, 'gun');
           this.emit({ k: 'shot', x, z, tx: this.cx[i], tz: this.cz[i] });
         } else if (s.kind === 'arc') {
           const w = WEAPONS.arc;
-          const list = this.nearest(x, z, w.range, 0, this.hits, w.targets);
+          const list = this.nearest(x, z, range, 0, this.hits, w.targets * (this.techs.has('coils') ? 2 : 1));
           if (!list.length) { s.cool = 0.15; continue; }
           s.cool = w.cooldown;
           const pts = [x, z];
-          for (const i of list) { this.chp[i] -= w.damage; pts.push(this.cx[i], this.cz[i]); }
+          for (const i of list) { this.wound(i, w.damage * might, 'arc'); pts.push(this.cx[i], this.cz[i]); }
           this.emit({ k: 'arc', pts });
         } else {
-          const w = WEAPONS.mortar, r = w.range;
+          const w = WEAPONS.mortar, r = Math.ceil(range);
           let best = 0, bx = 0, bz = 0;
           for (let zz = Math.max(0, s.z - r); zz <= Math.min(N - 1, s.z + r); zz++)
             for (let xx = Math.max(0, s.x - r); xx <= Math.min(N - 1, s.x + r); xx++) {
               const n = this.crowd[zz * N + xx];
               if (!n) continue;
               const d = Math.hypot(xx - s.x, zz - s.z);
-              if (d > r || d < w.min) continue;
+              if (d > range || d < w.min) continue;
               // A little per-tower taste stops every mortar choosing the same tile.
               const score = n * (0.6 + 0.8 * hash01(s.id * 977 + zz * N + xx));
               if (score > best) { best = score; bx = xx + 0.5; bz = zz + 0.5; }
@@ -1035,7 +1227,8 @@ export class Sim {
           if (!best) { s.cool = 0.3; continue; }
           s.cool = w.cooldown;
           s.aim = Math.atan2(bx - x, bz - z);
-          this.shells.push({ x: bx, z: bz, t: w.flight });
+          s.ammo = Math.max(0, s.ammo - 1 / MAGAZINE.mortar);
+          this.shells.push({ x: bx, z: bz, t: w.flight, damage: w.damage * might });
           this.emit({ k: 'shell', x, z, tx: bx, tz: bz, time: w.flight });
         }
       }
@@ -1046,13 +1239,13 @@ export class Sim {
       if (s.t > 0) continue;
       this.shells.splice(k, 1);
       const w = WEAPONS.mortar;
-      for (const i of this.nearest(s.x, s.z, w.splash, 0, this.hits, 200)) this.chp[i] -= w.damage;
+      for (const i of this.nearest(s.x, s.z, w.splash * (this.techs.has('powder') ? 1.3 : 1), 0, this.hits, 200)) this.wound(i, s.damage, 'mortar');
       this.emit({ k: 'boom', x: s.x, z: s.z });
     }
     for (let i = this.count - 1; i >= 0; i--) {
       if (this.chp[i] > 0) continue;
       if (this.attacking) this.tally.killed++;
-      this.emit({ k: 'die', x: this.cx[i], z: this.cz[i], climber: this.climbs[i] === 1 });
+      this.emit({ k: 'die', x: this.cx[i], z: this.cz[i], breed: this.breed[i] });
       this.drop(i);
     }
   }
@@ -1070,6 +1263,7 @@ export class Sim {
       v: 1, seed: this.seed, rng: this.rng.state, time: this.time, money: this.money, roads, zones,
       structs: this.structs.filter((s) => s !== null).map((s) => [s.kind, s.x, s.z, s.level, s.hp]),
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
+      avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
     };
   }
 
@@ -1082,10 +1276,14 @@ export class Sim {
       g.road[i] = 1;
       if (g.terrain[i] === T.Mountain) g.terrain[i] = T.Grass;
     }
+    for (const i of d.avenues ?? []) g.road[i] = 2;
+    for (const t of d.techs ?? []) g.techs.add(t);
+    Object.assign(g.policies, d.policies);
+    g.won = d.won ?? false;
     for (const [i, k] of d.zones) g.zone[i] = k;
     for (const [kind, x, z, level, hp] of d.structs) g.addStruct(kind, x, z, level).hp = hp;
     g.owners.set(d.owners);
-    g.hive = { ...d.hive };
+    g.hive = { ...g.hive, ...d.hive };
     g.siege = d.siege;
     g.nextSiege = d.nextSiege;
     g.lost = d.lost.slice();

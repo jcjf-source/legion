@@ -1,4 +1,4 @@
-import { DAY, DT, HOME_SECTOR, N, sectorCentre } from '../src/sim/config';
+import { DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, Owner, SECTORS, TECHS, sectorCentre } from '../src/sim/config';
 import { Sim, type Tool } from '../src/sim/sim';
 
 export const run = (g: Sim, seconds: number) => {
@@ -24,15 +24,33 @@ export class Bot {
     if (g.supply < g.demandPower + 6) this.place(g.money > 2600 ? 'coal' : 'turbine', hx - 14, hz + 10, 40);
     const siegeSoon = (g.nextSiege - g.time) / DAY < 3;
     if (this.opts.defend) {
-      const goal = 2 + g.siege * 3;
-      while (this.towers < goal && g.money > 900) {
+      const goal = Math.min(26, 2 + g.siege * 3);
+      while (this.towers < goal && g.siege < 8 && g.money > 900) {
         const tool: Tool = this.towers % 3 === 1 ? 'mortar' : this.towers % 3 === 2 ? 'arc' : 'gun';
         if (!this.guardRoute(tool)) break;
         this.towers++;
       }
+      this.invest();
       if (this.opts.walls && siegeSoon && g.money > 1500) this.ring();
     }
     if (g.money > 900 && !siegeSoon) this.expand();
+  }
+
+  /** Research first, then better towers, then the push on the hive. */
+  private invest() {
+    const g = this.g, spare = () => g.money - 1500;
+    for (const t of TECHS) if (t.cost < spare() && (g.siege < 7 || t.id === 'expedition')) g.research(t.id);
+    const saving = g.siege >= 7;
+    if (!saving) for (const s of g.structs) if (s && s.kind in { gun: 1, arc: 1, mortar: 1 } && g.supply > g.demandPower + 6 && g.towerCost(s) < spare()) g.improve(s);
+    if (spare() > 3000 && g.siege >= 3 && g.owners[HIVE_SECTOR + SECTORS] !== Owner.City) {
+      g.claim(HOME_SECTOR + 1);
+    }
+    if (g.traffic.flow < 0.85 && spare() > 2000) {
+      const w = g.traffic.worst(g)!;
+      for (let x = hx - 14; x <= hx + 14; x++) if (g.road[w.z * N + x]) build(g, 'avenue', x, w.z);
+      for (let z = hz - 14; z <= hz + 18; z++) if (g.road[z * N + hx + 2]) build(g, 'avenue', hx + 2, z);
+    }
+    if (g.siege >= 6 && spare() > 8000) g.strike();
   }
 
   private expand() {
@@ -77,11 +95,11 @@ export function play(
 ) {
   const g = new Sim(seed), bot = new Bot(g, opts);
   let seen = 0, day = -1;
-  while (!g.over && g.siege < sieges && g.time < 6000) {
+  while (!g.over && !g.won && g.siege < sieges && g.time < 6000) {
     g.tick();
     g.events.length = 0;
     const d = Math.floor(g.time / DAY);
-    if (d !== day && !g.attacking) {
+    if (d !== day && !g.attacking && g.siege === seen) {
       day = d;
       bot.day();
     }
@@ -89,11 +107,11 @@ export function play(
       seen = g.siege;
       const r = g.report!;
       log?.(
-        `s${r.n} day${d} sent ${r.sent} lost ${r.lost} walled ${Math.round(r.wallShare * 100)}% climb ${r.climbAfter.toFixed(2)}` +
+        `s${r.n} day${d} sent ${r.sent} lost ${r.lost} walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.strike ? ' STRIKE' : ''}` +
           ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)}`,
       );
     }
   }
-  log?.(g.over ? `fell in siege ${g.siege + 1}` : `alive after ${g.siege}`);
+  log?.(g.won ? `won after ${g.siege}` : g.over ? `fell in siege ${g.siege + 1}` : `alive after ${g.siege}`);
   return g;
 }

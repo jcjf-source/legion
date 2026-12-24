@@ -1,6 +1,9 @@
 // 24x24 line icons, drawn to match the game's plain shapes.
 const P: Record<string, string> = {
   road: 'M8 3 5 21M16 3l3 18M12 4v3M12 10.5v3M12 17v3',
+  avenue: 'M6 3 2 21M18 3l4 18M11 3l-.5 18M13 3l.5 18',
+  depot: 'M3 20V10l9-6 9 6v10zM8 20v-6h8v6M8 17h8',
+  city: 'M5 21V4M5 5h13l-3 4 3 4H5',
   zones: 'M3 11l5-4.5L13 11v9H3zM16 20V4h5v16zM18.5 8v0M18.5 12v0M18.5 16v0',
   power: 'M13 2 5 13.5h6L10 22l9-12h-6.5z',
   defence: 'M4 21V8h3v2.5h3V8h4v2.5h3V8h3v13zM10 21v-4a2 2 0 0 1 4 0v4',
