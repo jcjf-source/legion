@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { env } from './env';
 import type { Style } from './style';
 
 const VERT = 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }';
@@ -46,9 +47,39 @@ export class Post {
       }
       gl_FragColor = vec4(vec3(max(0.0, 1.0 - dark / 8.0 * 2.1)), 1.0);
     }`, { depth: { value: null }, px: { value: new THREE.Vector2() }, uClip: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uReach: { value: 0.5 } });
+  /** Reflections on wet ground: follows each mirrored ray across the picture until it meets something. */
+  private wet = this.pass(`uniform sampler2D tex, img, depth, uNoise; uniform vec2 uClip, uTan; uniform mat4 uInv; uniform vec3 uSkyCol, uFogCol; uniform float uTime, uRain, uNight; varying vec2 vUv;
+    float far(vec2 p) { float d = texture2D(depth, p).r; return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
+    void main() {
+      float m = 1.0 - texture2D(tex, vUv).a;
+      gl_FragColor = vec4(0.0);
+      if (m < 0.03) return;
+      vec3 o = vec3((vUv * 2.0 - 1.0) * uTan, -1.0) * far(vUv);
+      vec2 g = (uInv * vec4(o, 1.0)).xz;
+      vec2 ripple = (texture2D(uNoise, g * 0.9 + uTime * vec2(0.11, 0.17)).rg - 0.5) * (0.03 + uRain * 0.1) + (texture2D(uNoise, g * 0.3).ba - 0.5) * 0.05;
+      vec3 n = normalize((vec4(ripple.x, 1.0, ripple.y, 0.0) * uInv).xyz), eye = normalize(o), r = reflect(eye, n);
+      float t = 0.07 * (0.8 + 0.5 * fract(52.98 * fract(dot(mod(gl_FragCoord.xy, 4.0), vec2(0.0671, 0.00584)))));
+      vec3 c = mix(uSkyCol, uFogCol, 0.5) * mix(0.55, 0.28, uNight);
+      for (int i = 0; i < 13; i++) {
+        vec3 p = o + r * t;
+        if (p.z > -uClip.x) break;
+        vec2 uv = p.xy / (-p.z * uTan) * 0.5 + 0.5;
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y > 1.0 || uv.y < 0.0) break;
+        float gap = -p.z - far(uv);
+        if (gap > 0.0 && gap < 0.12 + t * 0.5) {
+          vec2 rim = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
+          c = mix(c, min(texture2D(img, uv).rgb, vec3(5.0)), rim.x * rim.y);
+          break;
+        }
+        t *= 1.48;
+      }
+      float k = m * (0.72 + 0.28 * pow(1.0 - max(dot(-eye, n), 0.0), 3.0));
+      gl_FragColor = vec4(c * k, k);
+    }`, { tex: { value: null }, img: { value: null }, depth: { value: null }, uNoise: env.uNoise, uClip: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uInv: { value: new THREE.Matrix4() }, uSkyCol: env.uSkyCol, uFogCol: env.uFogCol, uTime: env.uTime, uRain: env.uRain, uNight: env.uNight });
+  private shine!: THREE.WebGLRenderTarget;
   private ao!: THREE.WebGLRenderTarget;
   private dpr = 1;
-  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook; uniform float uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
+  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook, shine; uniform float uShine, uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
     float far(vec2 p) { float d = texture2D(depth, p).r; return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
     vec3 film(vec3 x) {
       // Narkowicz fit of the ACES curve
@@ -60,6 +91,13 @@ export class Post {
         float a = (texture2D(nook, vUv + uHalf).r + texture2D(nook, vUv - uHalf).r + texture2D(nook, vUv + vec2(uHalf.x, -uHalf.y)).r + texture2D(nook, vUv + vec2(-uHalf.x, uHalf.y)).r) * 0.25;
         // Leave anything that shines alone.
         c *= mix(1.0, a, uNook * (1.0 - smoothstep(0.7, 1.6, max(c.r, max(c.g, c.b)))));
+      }
+      if (uShine > 0.0) {
+        // Stretched up and down, the way lights smear on wet tarmac.
+        vec4 s = vec4(0.0);
+        for (int i = 0; i < 4; i++) s += texture2D(shine, vUv + uHalf * vec2(i % 2 == 0 ? 0.5 : -0.5, float(i) * 1.5 - 2.25));
+        s *= 0.25;
+        c = c * (1.0 - s.a * 0.55) + s.rgb;
       }
       float ink = 0.0;
       if (uInk > 0.0) {
@@ -96,7 +134,7 @@ export class Post {
       gl_FragColor = vec4(c, 1.0);
     }`, {
     tex: { value: null }, soft: { value: null }, glow: { value: null }, uExposure: { value: 1 }, uGlow: { value: 0.5 },
-    depth: { value: null }, nook: { value: null }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
+    depth: { value: null }, nook: { value: null }, shine: { value: null }, uShine: { value: 0 }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
     uClip: { value: new THREE.Vector2() }, uPx: { value: new THREE.Vector2() }, uHalf: { value: new THREE.Vector2() }, uShade: { value: new THREE.Vector3() }, uLight: { value: new THREE.Vector3(1, 1, 1) },
     uFocus: { value: 0 }, uSeed: { value: 0 }, uLift: { value: new THREE.Color() },
   });
@@ -116,10 +154,11 @@ export class Post {
   resize(w: number, h: number, samples: number, dpr: number) {
     this.dpr = dpr;
     this.hdr?.depthTexture?.dispose();
-    for (const t of [this.hdr, this.ao, ...this.down, ...this.up]) t?.dispose();
+    for (const t of [this.hdr, this.ao, this.shine, ...this.down, ...this.up]) t?.dispose();
     this.hdr = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples });
     this.hdr.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     this.ao = new THREE.WebGLRenderTarget(Math.max(2, w >> 1), Math.max(2, h >> 1), { depthBuffer: false });
+    this.shine = new THREE.WebGLRenderTarget(this.ao.width, this.ao.height, { type: THREE.HalfFloatType, depthBuffer: false });
     this.down = [];
     this.up = [];
     for (let i = 0; i < LEVELS; i++) {
@@ -137,7 +176,7 @@ export class Post {
     r.render(this.scene, this.cam);
   }
 
-  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.PerspectiveCamera, o: { exposure: number; lift: THREE.Color; focus: number; glow: number; nook: number; ink: number; reach: number; style: Style }) {
+  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.PerspectiveCamera, o: { exposure: number; lift: THREE.Color; focus: number; glow: number; nook: number; ink: number; mirror: boolean; reach: number; style: Style }) {
     r.setRenderTarget(this.hdr);
     r.render(scene, cam);
     const scene3d = { ...r.info.render };
@@ -168,6 +207,20 @@ export class Post {
       n.uReach.value = o.reach;
       this.blit(r, this.nook, this.ao);
       f.nook.value = this.ao.texture;
+      f.uHalf.value.set(1 / this.ao.width, 1 / this.ao.height);
+    }
+    const mirror = o.mirror && env.uWet.value > 0.02;
+    f.uShine.value = mirror ? 1 : 0;
+    if (mirror) {
+      const w = this.wet.uniforms, tan = Math.tan((cam.fov * Math.PI) / 360);
+      w.tex.value = this.hdr.texture;
+      w.img.value = this.down[0].texture;
+      w.depth.value = this.hdr.depthTexture;
+      w.uClip.value.set(cam.near, cam.far);
+      w.uTan.value.set(tan * cam.aspect, tan);
+      w.uInv.value.copy(cam.matrixWorld);
+      this.blit(r, this.wet, this.shine);
+      f.shine.value = this.shine.texture;
       f.uHalf.value.set(1 / this.ao.width, 1 / this.ao.height);
     }
     f.depth.value = this.hdr.depthTexture;

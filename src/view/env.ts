@@ -50,6 +50,9 @@ export const env = {
   uFogNear: { value: 100 },
   uFogFar: { value: 400 },
   uClouds: { value: 0.5 },
+  /** How soaked the ground is, and how hard it is raining. */
+  uWet: { value: 0 },
+  uRain: { value: 0 },
   /** Set by the art style: stepped light, smooth surfaces, and gamma and strength of surface colours. */
   uBands: { value: 0 },
   uFlat: { value: 0 },
@@ -59,7 +62,7 @@ export const env = {
 
 export const GLSL = /* glsl */ `
   uniform sampler2D uNoise, uLight, uSplat;
-  uniform float uTime, uNight, uFogNear, uFogFar, uClouds, uBands, uFlat, uGloss;
+  uniform float uTime, uNight, uFogNear, uFogFar, uClouds, uBands, uFlat, uGloss, uWet, uRain;
   uniform vec2 uTone;
   uniform vec3 uSunDir, uSunCol, uSkyCol, uFogCol;
   float cloudShade(vec2 p) {
@@ -109,7 +112,9 @@ export function dress<M extends THREE.Material>(mat: M, o: Dress): M {
         vW = (modelMatrix * wPos).xyz;`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${GLSL}\n${o.fragHead ?? ''}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${o.frag ?? ''}\ndiffuseColor.rgb = tone(diffuseColor.rgb);`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\nfloat mirror = 0.0;\n${o.frag ?? ''}\ndiffuseColor.rgb = tone(diffuseColor.rgb) * (1.0 - 0.25 * uWet) * (1.0 - 0.7 * mirror);`)
+      // Solid things have no use for alpha, so it carries how strongly a spot mirrors: 1 is not at all.
+      .replace('#include <opaque_fragment>', '#include <opaque_fragment>\n#ifdef OPAQUE\n gl_FragColor.a = 1.0 - mirror;\n#endif')
       .replace('#include <aomap_fragment>', /* glsl */ `
         reflectedLight.directDiffuse *= cloudShade(vW.xz);
         if (uBands > 0.0) {
@@ -127,7 +132,7 @@ export function dress<M extends THREE.Material>(mat: M, o: Dress): M {
         // Strong coloured light washes out what it lands on, or orange lamps would turn grass neon.
         vec3 lamp = lampLight(vW);
         float pale = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));
-        reflectedLight.indirectDiffuse += mix(diffuseColor.rgb, vec3(pale), 0.55) * lamp / (1.0 + dot(lamp, vec3(0.12)));`);
+        reflectedLight.indirectDiffuse += mix(diffuseColor.rgb, vec3(pale), 0.38) * lamp / (1.0 + dot(lamp, vec3(0.28)));`);
   };
   mat.customProgramCacheKey = () => o.key;
   return mat;

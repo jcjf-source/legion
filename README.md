@@ -40,6 +40,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - Lighting lives in four files: `sky.ts` turns the time left before a siege into an hour of the day, `lightfield.ts` paints every lamp, fire and gunshot into one top-down picture that all materials read, `post.ts` adds glow and film colour, and `env.ts` holds the values and shader code they share.
 - `particles.ts` and `effects.ts` draw fire, smoke, tracers and searchlights. `models.ts` builds every model in code, so there are no asset files.
 - `style.ts` holds the art styles (Cinematic, Toy town and Comic, in the menu). Each is a short list of numbers read by the shared shaders, so all styles use the same models.
+- `weather.ts` picks clear, mist, rain or storm for each stretch between sieges. Wet surfaces write how mirror-like they are into the picture's alpha, and `post.ts` traces reflections there. Weather is for looks only.
 - `src/sim/traffic.ts` works out who is on which road.
 - `src/ui` is the buttons, panels and touch handling.
 - `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` prints how it fares over twelve sieges.

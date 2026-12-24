@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { Breed, KINDS, N } from '../sim/config';
 import type { FlowField } from '../sim/flow';
 import type { Sim, SimEvent } from '../sim/sim';
-import { env } from './env';
+import { dress, env } from './env';
 import type { LightField } from './lightfield';
 import { Beams, Puffs, Stains } from './particles';
 import { litMaterial } from './buildings';
@@ -10,6 +10,7 @@ import { litMaterial } from './buildings';
 /** Splash colour by breed. */
 const GOO = [[0.32, 0.02, 0.16], [0.36, 0.24, 0.05], [0.08, 0.16, 0.24], [0.42, 0.1, 0.02], [0.4, 0.02, 0.12]];
 const FIRE = [1, 0.42, 0.12], VOLT = [0.35, 0.75, 1];
+const CHUNKS = 160;
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
 /** Everything that flashes, burns, smokes or drives past. All for show: none of it affects the game. */
@@ -24,6 +25,9 @@ export class Effects {
   private shells: THREE.InstancedMesh;
   private shellList: { x: number; z: number; tx: number; tz: number; t: number; time: number }[] = [];
   private flashes: { x: number; z: number; r: number; c: number[]; k: number; t: number; life: number }[] = [];
+  private burns: { x: number; z: number; t: number; life: number; size: number }[] = [];
+  private chunks: THREE.InstancedMesh;
+  private chunkList: { p: THREE.Vector3; v: THREE.Vector3; spin: number; size: number; t: number; hot: boolean }[] = [];
   private cones: THREE.InstancedMesh;
   private cars: THREE.InstancedMesh;
   private carList: { from: number; to: number; k: number; field: FlowField }[] = [];
@@ -33,6 +37,7 @@ export class Effects {
 
   constructor(private sim: Sim, car: THREE.BufferGeometry, private lights: LightField) {
     this.shells = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.11, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.2, 0.7) }), 64);
+    this.chunks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.6, 0.8), dress(new THREE.MeshLambertMaterial({ color: 0x5d5148 }), { key: 'chunk' }), CHUNKS);
     const geo = car.clone();
     geo.setAttribute('lit', new THREE.InstancedBufferAttribute(new Float32Array(160).fill(1), 1));
     this.cars = new THREE.InstancedMesh(geo, litMaterial(), 160);
@@ -42,20 +47,62 @@ export class Effects {
 
     const beam = new THREE.CylinderGeometry(1, 0.05, 1, 20, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5);
     this.cones = new THREE.InstancedMesh(beam, new THREE.ShaderMaterial({
-      uniforms: env, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      uniforms: env, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true, side: THREE.DoubleSide,
       vertexShader: `varying float vL; varying vec3 vN, vV;
         void main() { vL = position.z; vec4 w = instanceMatrix * vec4(position, 1.0); vN = normalize(mat3(instanceMatrix) * vec3(position.xy, 0.0)); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
-      fragmentShader: `uniform float uNight; varying float vL; varying vec3 vN, vV;
-        void main() { float rim = pow(abs(dot(normalize(vN), vV)), 1.6); gl_FragColor = vec4(vec3(0.75, 0.88, 1.0) * rim * pow(1.0 - vL, 1.4) * 0.42 * uNight, 1.0); }`,
+      fragmentShader: `uniform float uNight, uRain; varying float vL; varying vec3 vN, vV;
+        void main() { float rim = pow(abs(dot(normalize(vN), vV)), 1.6); gl_FragColor = vec4(vec3(0.75, 0.88, 1.0) * rim * pow(1.0 - vL, 1.4) * 0.42 * uNight * (1.0 + uRain * 0.6), 0.0); }`,
     }), 120);
     this.cones.renderOrder = 6;
-    for (const o of [this.shells, this.cones, this.cars]) { o.frustumCulled = false; o.count = 0; }
-    this.group.add(this.stains.mesh, this.shells, this.cones, this.cars, this.smoke.mesh, this.fire.mesh, this.beams.mesh);
+    for (const o of [this.shells, this.chunks, this.cones, this.cars]) { o.frustumCulled = false; o.count = 0; }
+    this.group.add(this.stains.mesh, this.shells, this.chunks, this.cones, this.cars, this.smoke.mesh, this.fire.mesh, this.beams.mesh);
   }
 
   private flash(x: number, z: number, r: number, c: number[], k: number, life: number) {
     if (this.flashes.length > 260) this.flashes.shift();
     this.flashes.push({ x, z, r, c, k, t: 0, life });
+  }
+
+  /** Bits of ground or building thrown into the air. */
+  private fling(x: number, z: number, n: number, power: number, y = 0.2) {
+    for (let i = 0; i < n; i++) {
+      if (this.chunkList.length >= CHUNKS) this.chunkList.shift();
+      const a = rnd(0, 6.28), v = rnd(0.6, 2.6) * power;
+      this.chunkList.push({ p: new THREE.Vector3(x, y + rnd(0, 0.4), z), v: new THREE.Vector3(Math.cos(a) * v, rnd(2.4, 5.2) * Math.sqrt(power), Math.sin(a) * v), spin: rnd(-9, 9), size: rnd(0.05, 0.13) * Math.sqrt(power), t: 0, hot: Math.random() < 0.3 });
+    }
+  }
+
+  private tumble(dt: number) {
+    this.chunkList = this.chunkList.filter((c) => (c.t += dt) < 5);
+    const q = new THREE.Quaternion(), axis = new THREE.Vector3(0.6, 0.3, 0.74), s = new THREE.Vector3();
+    this.chunkList.forEach((c, i) => {
+      if (c.v.lengthSq() > 0) {
+        c.v.y -= 11 * dt;
+        c.p.addScaledVector(c.v, dt);
+        if (c.hot && dt > 0 && c.t < 1.2) this.fire.add({ x: c.p.x, y: c.p.y, z: c.p.z, size: 0.09, life: 0.3, r: 3, g: 1.2, b: 0.3 });
+        if (c.p.y < 0.04) {
+          c.p.y = 0.04;
+          if (c.v.y < -1.4) { c.v.y *= -0.3; c.v.x *= 0.5; c.v.z *= 0.5; } else c.v.set(0, 0, 0);
+        }
+      }
+      const moving = c.v.lengthSq() > 0 ? c.t : 0;
+      this.chunks.setMatrixAt(i, this.m.compose(c.p, q.setFromAxisAngle(axis, c.spin * (moving || 1)), s.setScalar(c.size * Math.min(1, (5 - c.t) * 2))));
+    });
+    this.chunks.count = this.chunkList.length;
+    this.chunks.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Patches of ground that keep burning for a few seconds after a hit. Rain puts them out sooner. */
+  private smoulderGround(dt: number, puff: boolean) {
+    this.burns = this.burns.filter((b) => (b.t += dt * (1 + env.uRain.value * 0.8)) < b.life);
+    for (const b of this.burns) {
+      const k = 1 - b.t / b.life;
+      this.lights.add(b.x, b.z, b.size * 3, FIRE, k * (1.1 + Math.sin(this.clock * 19 + b.x * 7) * 0.25));
+      if (!puff) continue;
+      for (let i = 0; i < 2; i++) this.fire.add({ x: b.x + rnd(-1, 1) * b.size * 0.5, y: 0.05, z: b.z + rnd(-1, 1) * b.size * 0.5, vy: rnd(0.5, 1.2), size: rnd(0.12, 0.26) * (0.5 + k), life: rnd(0.3, 0.6), r: 4, g: 1.5, b: 0.4 });
+      if (Math.random() < 0.35) this.smoke.add({ x: b.x, y: 0.4, z: b.z, vy: rnd(0.6, 1), vx: 0.35, vz: 0.15, size: 0.2, grow: 0.8, life: rnd(1.6, 3), r: 0.16, g: 0.14, b: 0.13, a: 0.42 });
+      if (Math.random() < 0.5) this.fire.add({ x: b.x, y: 0.3, z: b.z, vy: rnd(0.7, 1.6), vx: rnd(0, 0.8), vz: rnd(-0.2, 0.5), size: 0.03, life: rnd(1.2, 2.6), r: 6, g: 2.4, b: 0.7 });
+    }
   }
 
   /** A fireball: white flash, rolling flame, flung sparks, then smoke that hangs about. */
@@ -90,6 +137,8 @@ export class Effects {
     for (const e of events) {
       if (e.k === 'boom') {
         this.blast(e.x, e.z, 1.25);
+        this.fling(e.x, e.z, 5, 1);
+        if (this.burns.length < 26) this.burns.push({ x: e.x, z: e.z, t: 0, life: rnd(2.5, 5), size: rnd(0.4, 0.75) });
         jolt(e.x, e.z, 0.22);
       } else if (e.k === 'shell') {
         this.shellList.push({ ...e, t: 0 });
@@ -100,6 +149,8 @@ export class Effects {
         const c = e.size / 2, wall = e.kind === 'wall' || e.kind === 'gate';
         this.blast(e.x + c, e.z + c, e.size > 1 ? 2.6 : wall ? 0.7 : 1.4, 0.4);
         for (let i = 0; i < (e.size > 1 ? 14 : 6); i++) this.smoke.add({ x: e.x + rnd(0, e.size), y: rnd(0.1, 0.8), z: e.z + rnd(0, e.size), vy: rnd(0.2, 0.8), vx: rnd(-0.4, 0.4), vz: rnd(-0.4, 0.4), size: 0.35 * c + 0.2, grow: 1.1, life: rnd(2, 4.5), r: 0.33, g: 0.29, b: 0.26, a: 0.6, drag: 0.8 });
+        this.fling(e.x + c, e.z + c, wall ? 5 : 8 * e.size, e.size > 1 ? 1.5 : 1, 0.4);
+        if (!wall && this.burns.length < 30) this.burns.push({ x: e.x + c, z: e.z + c, t: 0, life: rnd(6, 11), size: 0.6 * e.size });
         jolt(e.x, e.z, KINDS[e.kind].size > 1 ? 0.8 : 0.12);
       } else if (e.k === 'shot') {
         const d = Math.hypot(e.tx - e.x, e.tz - e.z) || 1, ux = (e.tx - e.x) / d, uz = (e.tz - e.z) / d, side = Math.random() < 0.5 ? 0.09 : -0.09;
@@ -155,6 +206,7 @@ export class Effects {
     this.shells.instanceMatrix.needsUpdate = true;
 
     this.smoulder(dt, eye);
+    this.tumble(dt);
     this.searchlights(eye);
     this.flashes = this.flashes.filter((f) => (f.t += dt) < f.life || dt === 0);
     for (const f of this.flashes) this.lights.add(f.x, f.z, f.r, f.c, f.k * (1 - f.t / f.life));
@@ -170,6 +222,7 @@ export class Effects {
     this.puffWait -= dt;
     const puff = this.puffWait <= 0 && dt > 0, reach = eye.span * 1.1 + 6;
     if (puff) this.puffWait = 0.11;
+    this.smoulderGround(dt, puff);
     for (const s of this.sim.structs) {
       if (!s) continue;
       const x = s.x + s.size / 2, z = s.z + s.size / 2;

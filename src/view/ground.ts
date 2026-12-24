@@ -60,6 +60,8 @@ export class Ground {
         c = mix(c, mix(vec3(0.055, 0.02, 0.06), vec3(0.13, 0.045, 0.1), fine.b), sick * 0.96);
         float vein = pow(1.0 - abs(mid.g * 2.0 - 1.0), 14.0) + pow(1.0 - abs(texture2D(uNoise, g * 0.13).r * 2.0 - 1.0), 18.0) * 0.6;
         float beat = 0.55 + 0.45 * sin(uTime * 1.7 - length(g - floor(g / ${SECTOR}.0) * ${SECTOR}.0 - ${SECTOR / 2}.0) * 0.45);
+        // Puddles gather in the hollows of open ground.
+        mirror = uWet * 0.85 * smoothstep(0.6, 0.68, texture2D(uNoise, g * 0.09).a + (fine.r - 0.5) * 0.06) * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.1, 0.4, sp.r)) * smoothstep(-0.1, 0.0, vW.y);
         totalEmissiveRadiance += vec3(1.0, 0.1, 0.42) * vein * sick * beat * (0.3 + uNight * 0.75);
         // Dry yellow patches would turn acid once a smooth style brightens them, so nudge those to a clean green.
         c = mix(c, vec3(0.2, 0.36, 0.1) * (0.75 + 0.5 * broad.r), uFlat * 0.75 * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.25, 0.6, sp.g)) * smoothstep(-0.1, 0.0, vW.y));
@@ -114,14 +116,14 @@ export class Ground {
       new THREE.PlaneGeometry(N, N).rotateX(-Math.PI / 2).translate(N / 2, -0.13, N / 2),
       new THREE.ShaderMaterial({
         transparent: true, depthWrite: false,
-        uniforms: { ...env, uWet: { value: this.wet } },
+        uniforms: { ...env, uShore: { value: this.wet } },
         vertexShader: 'varying vec3 vW; varying float vD; void main() { vW = position; vec4 m = viewMatrix * vec4(position, 1.0); vD = -m.z; gl_Position = projectionMatrix * m; }',
         fragmentShader: /* glsl */ `
           ${GLSL}
-          uniform sampler2D uWet; varying vec3 vW; varying float vD;
+          uniform sampler2D uShore; varying vec3 vW; varying float vD;
           void main() {
             vec2 g = vW.xz;
-            float deep = texture2D(uWet, g / ${N}.0).r;
+            float deep = texture2D(uShore, g / ${N}.0).r;
             if (deep < 0.02) discard;
             vec2 a = texture2D(uNoise, g * 0.05 + vec2(0.0, uTime * 0.022)).rg - 0.5;
             vec2 b = texture2D(uNoise, g * 0.17 + vec2(uTime * 0.02, -uTime * 0.03)).ba - 0.5;

@@ -36,7 +36,8 @@ export class Puffs {
     this.geo.setAttribute('tint', this.tint);
     this.mesh = new THREE.Mesh(this.geo, new THREE.ShaderMaterial({
       uniforms: env, transparent: true, depthWrite: false,
-      blending: fire ? THREE.AdditiveBlending : THREE.NormalBlending,
+      // Fire leaves alpha alone, since that is where wet ground keeps its reflections.
+      blending: fire ? THREE.AdditiveBlending : THREE.NormalBlending, premultipliedAlpha: fire,
       vertexShader: /* glsl */ `
         attribute vec4 at, tint; varying vec2 vQ; varying vec4 vT; varying vec3 vW; varying float vD;
         void main() {
@@ -56,7 +57,7 @@ export class Puffs {
           if (d > 1.0) discard;
           float lump = texture2D(uNoise, vQ * 0.16 + vW.xz * 0.13 + vec2(0.0, uTime * 0.03)).r;
           ${fire
-    ? 'float a = pow(1.0 - d, 2.0) * (0.55 + lump * 0.9); gl_FragColor = vec4(vT.rgb * a * vT.a, 1.0);'
+    ? 'float a = pow(1.0 - d, 2.0) * (0.55 + lump * 0.9); gl_FragColor = vec4(vT.rgb * a * vT.a, 0.0);'
     : `float a = smoothstep(0.0, 0.75, (1.0 - d) * (0.35 + lump * 1.1)) * vT.a;
           vec3 c = vT.rgb * (uSkyCol * 1.1 + uSunCol * (0.45 + 0.35 * vQ.y) + lampLight(vW) * 1.3);
           gl_FragColor = vec4(withFog(c, vD), a);`}
@@ -106,7 +107,7 @@ export class Beams {
     this.geo.setAttribute('to', this.b);
     this.geo.setAttribute('tint', this.c);
     this.mesh = new THREE.Mesh(this.geo, new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true, side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
         attribute vec4 from; attribute vec3 to, tint; varying vec2 vQ; varying vec3 vT;
         void main() {
@@ -116,7 +117,7 @@ export class Beams {
           gl_Position = projectionMatrix * viewMatrix * vec4(p + side * position.y * from.w, 1.0);
         }`,
       fragmentShader: `varying vec2 vQ; varying vec3 vT;
-        void main() { float e = 1.0 - abs(vQ.y); float core = pow(e, 6.0); gl_FragColor = vec4(vT * (e * e * 0.35) + (vT + 0.6) * core * 1.6 * min(1.0, dot(vT, vec3(1.0))), 1.0); }`,
+        void main() { float e = 1.0 - abs(vQ.y); float core = pow(e, 6.0); gl_FragColor = vec4(vT * (e * e * 0.35) + (vT + 0.6) * core * 1.6 * min(1.0, dot(vT, vec3(1.0))), 0.0); }`,
     }));
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 9;

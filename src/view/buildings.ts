@@ -36,6 +36,7 @@ export function litMaterial() {
         float worn = mix(0.82 + 0.36 * stain, 0.72 + 0.56 * texture2D(uNoise, vW.xz * 0.7).b, flatTop);
         diffuseColor.rgb *= mix(1.0, brick * worn, soft);
         diffuseColor.rgb *= 1.0 + flatTop * 0.18;
+        mirror = uWet * flatTop * 0.3;
       }
       else if (vGlow < 0.0) totalEmissiveRadiance += diffuseColor.rgb * -vGlow * (0.25 + uNight * 1.9);`,
   });
@@ -150,7 +151,7 @@ export class Buildings {
     this.roads = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), {
       key: 'road',
       // Worn tarmac: patches and grit
-      frag: 'float grit = texture2D(uNoise, vW.xz * 0.5).r, worn = texture2D(uNoise, vW.xz * 0.09).g; diffuseColor.rgb *= 0.62 + 0.45 * worn + 0.35 * grit;',
+      frag: 'float grit = texture2D(uNoise, vW.xz * 0.5).r, worn = texture2D(uNoise, vW.xz * 0.09).g; diffuseColor.rgb *= 0.62 + 0.45 * worn + 0.35 * grit; mirror = uWet * (0.35 + 0.65 * smoothstep(0.42, 0.6, texture2D(uNoise, vW.xz * 0.13).b));',
     }));
     this.roads.receiveShadow = true;
     this.zones = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false }), { key: 'zone' }));
