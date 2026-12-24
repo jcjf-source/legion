@@ -37,6 +37,8 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 
 - `src/sim` is the whole game with no drawing in it. It moves in fixed steps from a seed, so a battle ends the same way whether or not anyone is watching, and tests can run it without a browser. Every balance number is in `config.ts`.
 - `src/view` draws the simulation and never changes it. `camera.ts` decides the zoom level, `ground.ts` draws the sector map and the horde seen from afar.
+- Lighting lives in four files: `sky.ts` turns the time left before a siege into an hour of the day, `lightfield.ts` paints every lamp, fire and gunshot into one top-down picture that all materials read, `post.ts` adds glow and film colour, and `env.ts` holds the values and shader code they share.
+- `particles.ts` and `effects.ts` draw fire, smoke, tracers and searchlights. `models.ts` builds every model in code, so there are no asset files.
 - `src/sim/traffic.ts` works out who is on which road.
 - `src/ui` is the buttons, panels and touch handling.
 - `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` prints how it fares over twelve sieges.
@@ -48,3 +50,4 @@ All creatures share one flow field, so thousands cost little more to steer than 
 - Nobody has tuned this against real players yet, only against the scripted one.
 - People always use the nearest work and shops, even if those are full.
 - There is no sound.
+- The graphics levels (menu, Graphics) have only been checked in a desktop test browser, not timed on a real phone. Auto starts high and steps down if frames run slow.

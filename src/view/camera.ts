@@ -106,7 +106,7 @@ export class Rig {
 
   place() {
     const dist = this.span / this.perSpan;
-    const pitch = THREE.MathUtils.degToRad(40 + 12 * smooth(12, 60, this.span) + 34 * smooth(60, 120, this.span));
+    const pitch = THREE.MathUtils.degToRad(36 + 14 * smooth(12, 60, this.span) + 36 * smooth(60, 120, this.span));
     const flat = Math.cos(pitch) * dist;
     this.cam.position.set(this.x + Math.sin(this.yaw) * flat, Math.sin(pitch) * dist, this.z + Math.cos(this.yaw) * flat);
     this.cam.lookAt(this.x, 0, this.z);

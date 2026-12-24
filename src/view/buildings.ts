@@ -2,22 +2,36 @@ import * as THREE from 'three';
 import { N, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
 import type { Sim, Struct } from '../sim/sim';
-import { COLORS as C, SINGLE_MODELS, makeModels } from './models';
+import { dress } from './env';
+import type { LightField } from './lightfield';
+import { COLORS as C, LOOKS, SINGLE_MODELS, makeModels } from './models';
 import { Shape } from './geometry';
 
-/** Lambert with vertex colours whose windows light up at dusk, but only in buildings that have power. */
-export function litMaterial(dusk: { value: number }) {
-  const m = new THREE.MeshLambertMaterial({ vertexColors: true });
-  m.onBeforeCompile = (s) => {
-    s.uniforms.uDusk = dusk;
-    s.vertexShader = s.vertexShader
-      .replace('#include <common>', '#include <common>\nattribute float glow;\nattribute float lit;\nvarying float vGlow;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvGlow = glow * lit;');
-    s.fragmentShader = s.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform float uDusk;\nvarying float vGlow;')
-      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vec3(1.0, 0.72, 0.34) * vGlow * uDusk;');
-  };
-  return m;
+/** Vertex colours, plus windows that light up at night in buildings with power, and signs that shine in colour. */
+export function litMaterial() {
+  return dress(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    key: 'lit',
+    vertHead: 'attribute float glow; attribute float lit; varying float vGlow;',
+    vert: 'vGlow = glow * lit;',
+    fragHead: 'varying float vGlow;',
+    frag: /* glsl */ `
+      if (vGlow > 0.0) totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 1.9 + uSkyCol * 0.22 * (1.0 - uNight);
+      else if (vGlow < 0.0) totalEmissiveRadiance += diffuseColor.rgb * -vGlow * (0.25 + uNight * 1.9);`,
+  });
+}
+
+/** Trees lean with the wind, more towards the top. */
+function leafMaterial() {
+  return dress(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+    key: 'leaf',
+    vertHead: 'uniform sampler2D uNoise; uniform float uTime;',
+    vert: /* glsl */ `
+      #ifdef USE_INSTANCING
+        vec2 root = instanceMatrix[3].xz;
+        float gust = texture2D(uNoise, root * 0.02 + uTime * vec2(0.05, 0.02)).b - 0.35;
+        transformed.xz += (vec2(0.8, 0.4) * gust * 0.16 + sin(uTime * 2.1 + root.x * 3.0) * 0.012) * transformed.y * transformed.y;
+      #endif`,
+  });
 }
 
 /** One instanced mesh that grows as needed. */
@@ -72,11 +86,12 @@ function place(x: number, y: number, z: number, yaw = 0, s = 1, sy = s) {
   return mat4.compose(pos.set(x, y, z), quat.setFromAxisAngle(UP, yaw), scl.set(s, sy, s));
 }
 
+const TREES = [['pine', 'pineFar'], ['oak', 'oakFar'], ['birch', 'oakFar']];
+
 export class Buildings {
   group = new THREE.Group();
   /** Scenery that stays full height at every zoom. */
   scenery = new THREE.Group();
-  dusk = { value: 0 };
   private batches: Record<string, Batch> = {};
   private roads: THREE.Mesh;
   private zones: THREE.Mesh;
@@ -90,15 +105,19 @@ export class Buildings {
   private first = true;
   private settleAt = 0;
 
-  constructor(private sim: Sim) {
-    const mat = litMaterial(this.dusk);
+  constructor(private sim: Sim, private lights: LightField) {
+    const mat = litMaterial();
     for (const [name, geo] of Object.entries(this.models)) {
-      if (name === 'pine' || name === 'oak' || name === 'car') continue;
+      if (/^(pine|oak|birch|car)/.test(name)) continue;
       this.batches[name] = new Batch(name === 'nest' || name === 'spire' ? this.scenery : this.group, geo, mat);
     }
-    this.roads = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    this.roads = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), {
+      key: 'road',
+      // Worn tarmac: patches and grit
+      frag: 'float grit = texture2D(uNoise, vW.xz * 0.5).r, worn = texture2D(uNoise, vW.xz * 0.09).g; diffuseColor.rgb *= 0.62 + 0.45 * worn + 0.35 * grit;',
+    }));
     this.roads.receiveShadow = true;
-    this.zones = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.5, depthWrite: false }));
+    this.zones = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false }), { key: 'zone' }));
     this.group.add(this.roads, this.zones);
   }
 
@@ -120,17 +139,53 @@ export class Buildings {
     this.settleAt = growing ? now : 0;
     for (const n of sim.nests()) {
       const [x, z] = sectorCentre(n);
-      this.batches.nest.add(place(x, 0, z, n, n === 2 ? 2.6 : 1.7), this.white, 1);
-      for (let k = 0; k < 26; k++) {
+      this.batches.nest.add(place(x, 0, z, n, n === 2 ? 2.4 : 1.6), this.white, 1);
+      for (let k = 0; k < 44; k++) {
         const a = hash01(k + n * 100) * 6.28, r = 5 + hash01(k * 3 + n * 50) * 13;
         const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
         if (sim.terrain[idx(px | 0, pz | 0)] > T.Forest) continue;
-        this.batches.spire.add(place(px, 0, pz, a * 5, 0.7 + hash01(k * 7) * 1.5), this.white, 0);
+        this.batches.spire.add(place(px, 0, pz, a * 5, 0.6 + hash01(k * 7) * 1.7), this.white, 1);
       }
     }
+    this.lightUp();
     for (const b of Object.values(this.batches)) b.end();
     this.drawGround();
     this.plantTrees();
+  }
+
+  /** Street lamps, plus the glow that every other light source throws on the ground at night. */
+  private lightUp() {
+    const { sim, lights } = this;
+    lights.beginStill();
+    for (let z = 0; z < N; z++)
+      for (let x = 0; x < N; x++) {
+        const i = idx(x, z);
+        if (!sim.road[i] || (x * 7 + z * 3) % 4 || sim.at[i]) continue;
+        const ew = (x > 0 && sim.road[i - 1]) || (x < N - 1 && sim.road[i + 1]), side = (x + z) % 8 < 4 ? 1 : -1;
+        const px = ew ? x + 0.5 : x + 0.5 + side * 0.44, pz = ew ? z + 0.5 + side * 0.44 : z + 0.5;
+        this.batches.lamp.add(place(px, 0.015, pz, ew ? (side * Math.PI) / 2 : side > 0 ? Math.PI : 0), this.white, 1);
+        lights.addStill(x + 0.5, z + 0.5, 2.1, [1, 0.62, 0.27], 1.5);
+      }
+    for (const s of sim.structs) {
+      if (!s) continue;
+      const x = s.x + s.size / 2, z = s.z + s.size / 2;
+      if (s.kind === 'wall') { if ((s.x + s.z) % 6 === 0) lights.addStill(x, z, 2.6, [1, 0.42, 0.12], 1.7); }
+      else if (s.kind === 'gate') lights.addStill(x, z, 2.8, [1, 0.45, 0.15], 1.6);
+      else if (s.power <= 0) continue;
+      else if (s.kind === 'home' || s.kind === 'work') lights.addStill(x, z, 1.1 + s.level * 0.3, [1, 0.55, 0.22], 0.35);
+      else if (s.kind === 'shop') {
+        const c = [[0.2, 0.9, 0.8], [1, 0.35, 0.45], [1, 0.65, 0.2], [0.4, 0.6, 1], [0.7, 0.45, 1]][Math.floor(hash01(s.x * 131 + s.z * 17) * LOOKS)];
+        lights.addStill(x, z, 1.4 + s.level * 0.5, c, 0.55);
+      } else if (s.kind === 'arc') lights.addStill(x, z, 2.4, [0.3, 0.75, 1], 1.2);
+      else if (s.kind === 'hall') lights.addStill(x, z + 0.8, 4, [1, 0.68, 0.35], 1.3);
+      else if (s.size > 1) lights.addStill(x, z, 3, [1, 0.6, 0.3], 0.8);
+    }
+    for (const n of sim.nests()) {
+      const [x, z] = sectorCentre(n);
+      lights.addStill(x, z, 9, [1, 0.12, 0.42], 2.2);
+      lights.addStill(x, z, 20, [0.6, 0.05, 0.3], 0.5);
+    }
+    lights.endStill();
   }
 
   /** True while new buildings are still rising and the batches need another pass. */
@@ -143,15 +198,17 @@ export class Buildings {
     this.tint.setRGB(dark, dark * (hurt < 0.6 ? 0.92 : 1), dark * (hurt < 0.6 ? 0.88 : 1));
     const lit = s.power > 0 ? 1 : 0, r = hash01(s.x * 131 + s.z * 17);
     if (s.kind === 'home' || s.kind === 'shop' || s.kind === 'work') {
-      const v = 0.94 + r * 0.12;
+      const v = 0.88 + hash01(s.x * 37 + s.z * 91) * 0.2;
       this.tint.multiplyScalar(v);
-      this.batches[`${s.kind}${s.level}${r < 0.5 ? 'a' : 'b'}`].add(place(x, 0.01, z, this.facing(s), 1, rise), this.tint, lit);
+      // Same plans, but no two streets share a skyline.
+      const tall = s.level > 1 ? 0.8 + hash01(s.x * 71 + s.z * 193) * 0.5 : 1;
+      this.batches[`${s.kind}${s.level}${Math.floor(r * LOOKS)}`].add(place(x, 0.01, z, this.facing(s), 1, rise * tall), this.tint, lit);
       return;
     }
     if (s.kind === 'wall') { this.addWall(s, x, z, rise); return; }
     if (s.kind === 'gate') {
       const along = this.sim.road[idx(Math.min(N - 1, s.x + 1), s.z)] || this.sim.road[idx(Math.max(0, s.x - 1), s.z)];
-      this.batches.gate.add(place(x, 0.02, z, along ? Math.PI / 2 : 0, 1, rise), this.tint, lit);
+      this.batches.gate.add(place(x, 0.02, z, along ? Math.PI / 2 : 0, 1, rise), this.tint, 1);
       return;
     }
     // Improved towers wear a gold band per extra level.
@@ -169,7 +226,7 @@ export class Buildings {
     const corner = (ew && ns) || (!ew && !ns) || (s.x + s.z) % 6 === 0;
     if (ew || !ns) this.batches.wall.add(place(x, 0, z, 0, 1, rise), this.tint, 0);
     if (ns) this.batches.wall.add(place(x, 0, z, Math.PI / 2, 1, rise), this.tint, 0);
-    if (corner) this.batches.wallpost.add(place(x, 0, z, 0, 1, rise), this.tint, 0);
+    if (corner) this.batches.wallpost.add(place(x, 0, z, 0, 1, rise), this.tint, (s.x + s.z) % 6 === 0 ? 1 : 0.05);
   }
 
   /** Turn the front door to the nearest road. */
@@ -216,7 +273,9 @@ export class Buildings {
           if (!crossing && (n || s) && !w && !e) flat(road, x + 0.475, z + 0.28, x + 0.525, z + 0.72, y + 0.014, C.dash);
         } else if (sim.zone[i]) {
           const c = sim.zone[i] === Z.Home ? C.home : sim.zone[i] === Z.Shop ? C.shop : C.work;
-          flat(zone, x + 0.06, z + 0.06, x + 0.94, z + 0.94, 0.012, c);
+          // Empty plots show their zone. Built ones get a lawn, paving or a yard.
+          if (!sim.at[i]) flat(zone, x + 0.06, z + 0.06, x + 0.94, z + 0.94, 0.012, c);
+          else flat(road, x, z, x + 1, z + 1, 0.012, sim.zone[i] === Z.Home ? (hash01(i) < 0.5 ? 0x6d8c42 : 0x7a9449) : sim.zone[i] === Z.Shop ? 0xa8a090 : 0x837d72);
         }
       }
     this.roads.geometry.dispose();
@@ -235,28 +294,37 @@ export class Buildings {
     // One batch per sector and species, so off-screen woods cost nothing.
     for (const t of this.trees) { this.scenery.remove(t); t.dispose(); }
     this.trees = [];
-    const mat = (this.treeMat ??= new THREE.MeshLambertMaterial({ vertexColors: true }));
+    const mat = (this.treeMat ??= leafMaterial());
     for (let sx = 0; sx < 6; sx++)
       for (let sz = 0; sz < 6; sz++) {
-        const lists: number[][] = [[], []];
+        const lists: number[][] = [[], [], []];
         for (let z = sz * 24; z < sz * 24 + 24; z++)
           for (let x = sx * 24; x < sx * 24 + 24; x++) {
             const i = idx(x, z);
             if (sim.road[i] || sim.at[i] || sim.zone[i]) continue;
             const t = sim.terrain[i], r = hash01(i + 99);
             if (nests.some(([nx, nz]) => Math.hypot(nx - x, nz - z) < 16)) continue;
-            if (t === T.Forest || (t === T.Grass && r < 0.03)) lists[hash01(i * 3) < 0.55 ? 0 : 1].push(i);
+            if (t === T.Forest || (t === T.Grass && r < 0.03)) {
+              const pick = hash01(i * 3), kind = pick < 0.5 ? 0 : pick < 0.88 ? 1 : 2;
+              lists[kind].push(i);
+              // Woods are thicker than one tree a tile.
+              if (t === T.Forest && hash01(i * 13) < 0.45) lists[kind].push(i + TILES);
+            }
           }
         lists.forEach((list, k) => {
           if (!list.length) return;
-          const m = new THREE.InstancedMesh(k ? this.models.oak : this.models.pine, mat, list.length);
-          list.forEach((i, n) => {
-            const a = hash01(i * 5), b = hash01(i * 11), s = 0.85 + hash01(i * 17) * 0.75;
-            m.setMatrixAt(n, place((i % N) + 0.25 + a * 0.5, 0, Math.floor(i / N) + 0.25 + b * 0.5, a * 6, s));
-            const v = 0.86 + b * 0.24;
-            m.setColorAt(n, this.tint.setRGB(v, v, v * 0.96));
+          const m = new THREE.InstancedMesh(this.models[TREES[k][this.far ? 1 : 0]], mat, list.length);
+          m.userData.kind = k;
+          list.forEach((code, n) => {
+            const i = code % TILES, a = hash01(code * 5), b = hash01(code * 11), s = 0.8 + hash01(code * 17) * 0.85;
+            m.setMatrixAt(n, place((i % N) + 0.1 + a * 0.8, 0, Math.floor(i / N) + 0.1 + b * 0.8, a * 6, s));
+            const v = 0.75 + b * 0.45, warm = hash01(code * 23);
+            // Now and then one has turned for autumn.
+            if (k && warm < 0.07) this.tint.setRGB(2.1, 1.0, 0.45);
+            else this.tint.setRGB(v * (0.9 + warm * 0.3), v, v * (0.8 + warm * 0.2));
+            m.setColorAt(n, this.tint);
           });
-          m.castShadow = true;
+          m.castShadow = m.receiveShadow = true;
           m.computeBoundingSphere();
           this.trees.push(m);
           this.scenery.add(m);
@@ -264,6 +332,14 @@ export class Buildings {
       }
   }
   private treeMat?: THREE.Material;
+  private far = false;
+
+  /** Swaps the woods for plain shapes when they are too small on screen to tell. */
+  setFar(far: boolean) {
+    if (far === this.far) return;
+    this.far = far;
+    for (const t of this.trees) t.geometry = this.models[TREES[t.userData.kind][far ? 1 : 0]];
+  }
 
   /** Parts that move every frame: blades and gun heads. */
   animate(time: number, show: boolean) {
@@ -277,7 +353,7 @@ export class Buildings {
         if (s.kind === 'turbine') {
           mat4.makeRotationZ(-time * 1.8 + s.id).setPosition(x, 2.19, z + 0.2);
           blades.add(mat4, this.white, 0);
-        } else if (s.kind === 'gun') gun.add(place(x, 0.01, z, s.aim), this.tint, 0);
+        } else if (s.kind === 'gun') gun.add(place(x, 0.01, z, s.aim), this.tint, s.power > 0 ? 1 : 0);
         else if (s.kind === 'mortar') mortar.add(place(x, 0.01, z, s.aim), this.tint, 0);
       }
     blades.end(); gun.end(); mortar.end();

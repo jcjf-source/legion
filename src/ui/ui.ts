@@ -482,12 +482,15 @@ export class UI {
   }
 
   private showMenu() {
-    const { sim } = this.host;
+    const { sim, world } = this.host;
     this.open(`${this.head('Menu')}<div class="menu">
       <button class="btn plain" data-m="help">How to play</button>
       ${sim.attacking || sim.won ? '' : '<button class="btn plain" data-m="stress">Stress test: send 3,000 creatures</button>'}
       <button class="btn plain" data-m="new">Start a new town</button></div>
-      <p>The town saves itself in this browser between sieges.</p>`, (a) => {
+      <p><b>Graphics</b></p><div class="pick" role="group" aria-label="Graphics">${(['auto', 'high', 'medium', 'low'] as const).map((q) =>
+        `<button data-m="g-${q}" aria-pressed="${q === (world.auto ? 'auto' : world.quality)}">${q[0].toUpperCase()}${q.slice(1)}</button>`).join('')}</div>
+      <p>${world.auto ? `Auto is using ${world.quality} right now. It steps down if your device runs slow.` : 'Lower settings run cooler and faster.'} The town saves itself in this browser between sieges.</p>`, (a) => {
+      if (a.startsWith('g-')) { world.chooseQuality(a.slice(2) as 'auto' | 'high' | 'medium' | 'low'); this.showMenu(); }
       if (a === 'help') this.showWelcome();
       if (a === 'stress') { this.closeModal(); sim.callSiege(3000); }
       if (a === 'new')

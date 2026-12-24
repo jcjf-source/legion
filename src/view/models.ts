@@ -1,11 +1,12 @@
 import type * as THREE from 'three';
 import type { Kind } from '../sim/config';
+import { hash01 } from '../sim/rng';
 import { Shape } from './geometry';
 
 export const COLORS = {
   grass: 0x8fb25a, grassDark: 0x7fa550, forest: 0x648f4a, sand: 0xd6c48f, rock: 0x9a958c, rockHigh: 0xc9c5bb,
   waterDeep: 0x3f87a3, water: 0x4f9db5, ford: 0x8fbfae, blight: 0x4a2a45,
-  road: 0x565b60, kerb: 0xb9b3a4, dash: 0xe9e2cc,
+  road: 0x4a4d52, kerb: 0x9b968a, dash: 0xe9e2cc,
   plaster: 0xf3e9d6, clay: 0xc8623f, clayDark: 0xa94c33, brick: 0xb8705a, stone: 0xb7b1a3, stoneDark: 0x8d887d,
   steel: 0x7d8b93, steelDark: 0x55636c, teal: 0x2f8f8a, mustard: 0xe0ab3c, white: 0xf7f5ee, coal: 0x3b3a3c,
   home: 0x6cbf5f, shop: 0x4d9fd6, work: 0xe3b23c, hive: 0x7a1f4d, spark: 0x8fe9ff,
@@ -14,62 +15,159 @@ const C = COLORS;
 
 type Models = Record<string, THREE.BufferGeometry>;
 
-/** Zoned buildings have three levels with two looks each, so streets do not repeat too obviously. */
+/** How many designs exist for each kind and level of zoned building. */
+export const LOOKS = 5;
+/** Glow value for signs and lamps that shine in their own colour. */
+const NEON = -1;
+
+const pick = <T,>(list: T[], n: number): T => list[Math.floor(hash01(n) * list.length)];
+
+function house(n: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 97 + k);
+  const wall = pick([0xf3e9d6, 0xe8c9a0, 0xd9dfd8, 0xc98f6d, 0xe9dcc6, 0xa9b9bd], n * 3 + 1);
+  const roof = pick([0xc4532f, 0x9c3f2c, 0x5a4a4a, 0xd0703a, 0x45606b], n * 5 + 2);
+  const w = 0.5 + r(1) * 0.12, d = 0.42 + r(2) * 0.1, h = 0.3 + r(3) * 0.16;
+  s.box(0, 0, 0, w + 0.06, 0.05, d + 0.06, 0x8d887d);
+  s.box(0, 0.05, 0, w, h, d, wall).windows(0, 0.15, 0, w, d, 2, h > 0.4 ? 2 : 1, 0.19, 0.105);
+  s.roof(0, h + 0.05, 0, w + 0.14, 0.24 + r(4) * 0.1, d + 0.16, roof, wall);
+  s.box(w * 0.28, h + 0.12, -d * 0.2, 0.08, 0.28, 0.08, C.brick, C.coal);
+  // Porch or side wing
+  if (r(5) < 0.5) s.box(0, 0.05, d / 2 + 0.05, 0.2, 0.03, 0.12, 0xb7a68a).box(0, 0.27, d / 2 + 0.06, 0.24, 0.03, 0.16, roof).box(0, 0.05, d / 2 + 0.005, 0.1, 0.2, 0.02, 0x5b3a28);
+  else s.box(-w / 2 - 0.08, 0.02, 0.05, 0.2, 0.22, 0.3, wall).roof(-w / 2 - 0.08, 0.24, 0.05, 0.26, 0.1, 0.36, roof, wall).box(0.08, 0.05, d / 2 + 0.005, 0.1, 0.2, 0.02, 0x2f5f63);
+  s.box(-0.06, 0.24, d / 2 + 0.02, 0.03, 0.04, 0.03, 0xffc46b, 0xffc46b, NEON);
+  // Garden: hedge, bush and sometimes a pool
+  s.box(0.44, 0, 0, 0.05, 0.11, 0.86, 0x3f6e34).box(-0.44, 0, 0, 0.05, 0.11, 0.86, 0x3f6e34);
+  s.blob(0.3, 0.1, 0.32, 0.1, 0.9, 0x5a8c3c, n, 0);
+  if (r(6) < 0.35) s.box(-0.22, 0, -0.36, 0.3, 0.02, 0.16, 0xd8d2c4, 0x49b5c4);
+  return s;
+}
+
+function flats(n: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 89 + k + 400);
+  const wall = pick([0xc9704c, 0xe5d2b0, 0xb35a45, 0xd9a878, 0x8fa3a6], n * 7 + 3);
+  const floors = 3 + Math.floor(r(1) * 3), step = 0.27, h = floors * step + 0.1, w = 0.68 + r(2) * 0.12, d = 0.56 + r(3) * 0.14;
+  s.box(0, 0, 0, w + 0.05, 0.1, d + 0.05, 0x6d6a64).box(0, 0.1, 0, w, h, d, wall, 0x77736b);
+  s.windows(0, 0.2, 0, w, d, 3, floors, step, 0.115);
+  for (let f = 1; f < floors; f++) if (r(4) < 0.6) s.box(0, 0.1 + f * step - 0.01, d / 2 + 0.05, w * 0.8, 0.02, 0.1, C.stone).box(0, 0.12 + f * step, d / 2 + 0.095, w * 0.8, 0.055, 0.012, 0x4b5458);
+  s.box(0, h + 0.1, 0, w + 0.06, 0.05, d + 0.06, C.stone, 0x5d5a55);
+  if (r(5) < 0.5) s.roof(0, h + 0.15, 0, w + 0.02, 0.24, d + 0.02, pick([0x9c3f2c, 0x4d565c], n), wall);
+  else s.box(0.14, h + 0.15, -0.08, 0.2, 0.16, 0.2, C.stoneDark).prism(-0.2, h + 0.15, 0.1, 0.09, 0.09, 0.2, 7, 0x7a5434).blob(-0.02, h + 0.2, 0.16, 0.08, 0.8, 0x5a8c3c, n, 0);
+  s.box(0, 0.1, d / 2 + 0.03, 0.16, 0.2, 0.05, 0x2d3a40).box(0, 0.31, d / 2 + 0.06, 0.24, 0.02, 0.1, 0xffc46b, 0x555555, NEON);
+  return s;
+}
+
+function tower(n: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 83 + k + 900);
+  const skin = pick([0xe9e4d8, 0xc58a66, 0x9fb0b5, 0x6d7f88, 0xd8c5a2], n * 11 + 5), trim = pick([C.clay, C.teal, 0x3b4a52, 0xb98f4a], n * 13);
+  const floors = 11 + Math.floor(r(1) * 6), step = 0.25, w = 0.6 + r(2) * 0.1;
+  s.box(0, 0, 0, 0.88, 0.34, 0.88, 0x6d6a64, C.stone).windows(0, 0.06, 0, 0.88, 0.88, 4, 1, 0.3, 0.17);
+  let y = 0.34, left = floors, size = w;
+  while (left > 0) {
+    const f = Math.min(left, Math.max(3, Math.ceil(left * (0.5 + r(left) * 0.25))));
+    s.box(0, y, 0, size, f * step, size, skin, 0x67645e).windows(0, y + 0.07, 0, size, size, size > 0.5 ? 4 : 3, f, step, 0.11);
+    for (const [a, b] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) s.box((a * size) / 2, y, (b * size) / 2, 0.05, f * step + 0.05, 0.05, trim);
+    y += f * step;
+    left -= f;
+    size *= 0.78;
+  }
+  s.box(0, y, 0, size * 0.8, 0.18, size * 0.8, C.stoneDark).prism(0.05, y + 0.18, 0, 0.02, 0.008, 0.6, 4, C.steel);
+  s.box(0.05, y + 0.78, 0, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
+  s.blob(0.33, 0.42, 0.33, 0.09, 0.8, 0x5a8c3c, n, 0).blob(-0.34, 0.42, 0.3, 0.08, 0.8, 0x6d9a45, n + 1, 0);
+  return s;
+}
+
+const SIGNS = [0x2fd6c3, 0xff5a7a, 0xffb02e, 0x6aa8ff, 0xb678ff];
+
+function shop(n: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 79 + k + 1300);
+  const wall = pick([0xead9b8, 0xd7dcd6, 0xb56a4c, 0x5d8a89, 0xcfae7c], n * 17 + 7), sign = SIGNS[n % 5], w = 0.72 + r(1) * 0.12, h = 0.36 + r(2) * 0.16;
+  s.box(0, 0, 0, w, h, 0.62, wall, 0x6b675f).box(0, h, 0, w + 0.04, 0.05, 0.66, C.stone, 0x5d5a55);
+  // Glass front with a striped awning
+  s.box(0, 0.05, 0.312, w * 0.86, 0.17, 0.01, 0x25404e, 0x25404e, 1.1);
+  for (let k = 0; k < 6; k++) {
+    const x0 = -w * 0.45 + (k * w * 0.9) / 6, x1 = x0 + (w * 0.9) / 6, c = k % 2 ? 0xf5efe2 : sign;
+    s.quad([x0, 0.24, 0.47], [x1, 0.24, 0.47], [x1, 0.32, 0.31], [x0, 0.32, 0.31], c).quad([x1, 0.235, 0.47], [x0, 0.235, 0.47], [x0, 0.315, 0.31], [x1, 0.315, 0.31], c);
+  }
+  s.box(0, h - 0.02, 0.34, w * 0.6, 0.11, 0.03, sign, sign, NEON);
+  s.box(w * 0.25, h + 0.05, -0.12, 0.18, 0.1, 0.18, C.steel, C.steelDark).box(-w * 0.2, h + 0.05, -0.1, 0.12, 0.07, 0.2, C.steel);
+  if (r(3) < 0.5) s.prism(-0.36, 0, 0.42, 0.012, 0.012, 0.2, 4, 0xeeeeee).prism(-0.36, 0.17, 0.42, 0.12, 0, 0.08, 8, sign);
+  return s.windows(0, 0.1, 0, w, 0.62, 2, 1, 0.2, 0.09);
+}
+
+function store(n: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 73 + k + 1700);
+  const wall = pick([0x4f8f8e, 0xe5ded0, 0x93614c, 0x7d8b93, 0xc9a56b], n * 19 + 9), sign = SIGNS[(n + 2) % 5];
+  const floors = 3 + Math.floor(r(1) * 3), h = 0.42 + floors * 0.28;
+  s.box(0, 0, 0, 0.88, 0.4, 0.84, 0x55595a, C.stone).box(0, 0.06, 0.422, 0.78, 0.25, 0.01, 0x25404e, 0x25404e, 1.2).box(0, 0.06, -0.422, 0.78, 0.25, 0.01, 0x25404e, 0x25404e, 1.2);
+  s.box(0, 0.4, 0, 0.78, h - 0.4, 0.72, wall, 0x67645e).windows(0, 0.47, 0, 0.78, 0.72, 4, floors, 0.28, 0.135);
+  s.box(0, 0.33, 0.44, 0.84, 0.05, 0.05, sign, sign, NEON);
+  s.box(0.41, 0.55, 0.3, 0.05, Math.min(0.7, h - 0.6), 0.16, sign, sign, NEON);
+  return s.box(-0.15, h, 0, 0.26, 0.14, 0.3, C.steel, C.steelDark).box(0.22, h, -0.15, 0.14, 0.1, 0.14, C.steelDark);
+}
+
+function skyscraper(n: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 71 + k + 2100);
+  const glass = pick([0x2f6f7c, 0x34506e, 0x5a7f83, 0x7a6a58, 0x28434d], n * 23 + 11), sign = SIGNS[(n + 1) % 5];
+  const floors = 15 + Math.floor(r(1) * 9), step = 0.235, top = 0.45 + floors * step;
+  s.box(0, 0, 0, 0.92, 0.42, 0.92, 0xcfc8b8, C.stone).windows(0, 0.08, 0, 0.92, 0.92, 4, 1, 0.3, 0.19, 1.4);
+  if (n % 5 < 2) {
+    // Round tower
+    s.prism(0, 0.42, 0, 0.37, 0.34, top - 0.42, 12, glass, C.steelDark);
+    for (let f = 0; f < floors; f++) s.prism(0, 0.5 + f * step, 0, 0.375 - f * 0.0012, 0.375 - f * 0.0012, 0.1, 12, 0x25404e, 0x25404e, 0.3 + hash01(f * 7 + n) * 0.7);
+    s.prism(0, top, 0, 0.3, 0.05, 0.4, 12, C.steel);
+  } else {
+    const split = Math.floor(floors * (0.55 + r(2) * 0.2)), low = split * step;
+    s.box(0, 0.42, 0, 0.7, low, 0.7, glass, C.steelDark).windows(0, 0.5, 0, 0.7, 0.7, 4, split, step, 0.14);
+    s.box(0.04, 0.42 + low, 0.04, 0.5, (floors - split) * step, 0.5, glass, C.steelDark).windows(0.04, 0.5 + low, 0.04, 0.5, 0.5, 3, floors - split, step, 0.13);
+    for (const a of [-0.35, 0.35]) s.box(a, 0.42, 0.35, 0.03, low + 0.1, 0.03, 0xd8d4c8).box(a, 0.42, -0.35, 0.03, low + 0.1, 0.03, 0xd8d4c8);
+    s.box(0.04, top - 0.12, 0.3, 0.4, 0.16, 0.02, sign, sign, NEON);
+  }
+  s.prism(0, top + 0.1, 0, 0.022, 0.006, 1.1, 4, C.steel).box(0, top + 1.2, 0, 0.055, 0.055, 0.055, 0xff3b30, 0xff3b30, NEON);
+  return s;
+}
+
+function stack(s: Shape, x: number, z: number, h: number, r: number) {
+  return s.prism(x, 0, z, r, r * 0.72, h, 8, 0x9a5a45, C.coal).prism(x, h * 0.72, z, r * 0.82, r * 0.79, h * 0.07, 8, 0xe9e2d2).prism(x, h - 0.05, z, r * 0.8, r * 0.8, 0.06, 8, 0x55403a, C.coal);
+}
+
+function works(n: number, level: number): Shape {
+  const s = new Shape(), r = (k: number) => hash01(n * 67 + k + level * 500);
+  const wall = pick([0xb98a4e, 0x7d8b93, 0x9a5f49, 0xa39a86, 0x5f7470], n * 29 + level), h = 0.3 + level * 0.17 + r(1) * 0.12, w = 0.6 + r(2) * 0.2;
+  s.box(-0.06, 0, 0.04, w, h, 0.78, wall, C.steelDark).windows(-0.06, 0.12, 0.04, w, 0.78, 4, level, 0.26, 0.12, 0.9);
+  if (r(3) < 0.6) {
+    // Saw-tooth roof with lit skylights
+    const teeth = 3, t = w / teeth;
+    for (let k = 0; k < teeth; k++) {
+      const x0 = -0.06 - w / 2 + k * t, x1 = x0 + t, z0 = -0.35, z1 = 0.43;
+      s.quad([x0, h, z1], [x1, h + 0.17, z1], [x1, h + 0.17, z0], [x0, h, z0], C.steel).quad([x1, h, z1], [x1, h, z0], [x1, h + 0.17, z0], [x1, h + 0.17, z1], 0x25404e, 0.8);
+      s.tri([x0, h, z1], [x1, h, z1], [x1, h + 0.17, z1], wall).tri([x1, h, z0], [x0, h, z0], [x1, h + 0.17, z0], wall);
+    }
+  } else s.box(-0.1, h, 0.1, 0.3, 0.12, 0.3, C.steel, C.steelDark).prism(0.12, h, -0.1, 0.09, 0.09, 0.16, 8, C.white);
+  const pipes = level === 1 ? 1 : level;
+  for (let k = 0; k < pipes; k++) stack(s, 0.38 - k * 0.05, -0.36 + k * 0.27, 0.75 + level * 0.36 + r(k + 9) * 0.3, 0.075 + level * 0.008);
+  if (level > 1) s.prism(-0.33, 0, -0.4, 0.13, 0.13, 0.35 + level * 0.16, 10, C.mustard, 0xc6b27a).box(0.1, h * 0.7, -0.4, 0.6, 0.05, 0.05, C.steel);
+  if (level > 2) s.box(0.36, 0.7, 0.38, 0.14, 0.05, 0.14, C.steelDark).prism(0.36, 0, 0.38, 0.09, 0.09, 0.7, 8, C.white);
+  return s.box(-0.06, 0, 0.435, 0.22, 0.24, 0.02, 0x3a4348).box(-0.06, 0.28, 0.45, 0.06, 0.04, 0.04, 0xffa040, 0xffa040, NEON);
+}
+
 export function makeModels(): Models {
   const m: Models = {};
-
-  m.home1a = new Shape().box(0, 0, 0, 0.62, 0.34, 0.5, C.plaster).windows(0, 0.12, 0, 0.62, 0.5, 2, 1, 0.2, 0.11)
-    .roof(0, 0.34, 0, 0.74, 0.27, 0.62, C.clay, C.plaster).box(0.18, 0.44, -0.12, 0.09, 0.24, 0.09, C.brick)
-    .box(0, 0, 0.27, 0.12, 0.22, 0.03, C.clayDark).build();
-  m.home1b = new Shape().box(-0.08, 0, 0, 0.5, 0.38, 0.56, 0xe6d3ae).windows(-0.08, 0.14, 0, 0.5, 0.56, 2, 1, 0.2, 0.11)
-    .roof(-0.08, 0.38, 0, 0.6, 0.26, 0.68, 0x8f5a48, 0xe6d3ae).box(0.28, 0, 0.1, 0.24, 0.22, 0.34, C.plaster, C.clayDark).build();
-  m.home2a = new Shape().box(0, 0, 0, 0.78, 0.92, 0.62, 0xd98f6b).windows(0, 0.14, 0, 0.78, 0.62, 3, 3, 0.27, 0.11)
-    .roof(0, 0.92, 0, 0.86, 0.22, 0.7, C.clayDark, 0xd98f6b).build();
-  m.home2b = new Shape().box(0, 0, 0, 0.7, 1.05, 0.7, C.plaster, C.stone).windows(0, 0.14, 0, 0.7, 0.7, 3, 3, 0.3, 0.11)
-    .box(0, 1.05, 0, 0.78, 0.06, 0.78, C.clay).box(0.15, 1.11, 0.12, 0.2, 0.14, 0.2, C.stoneDark).build();
-  m.home3a = new Shape().box(0, 0, 0, 0.8, 0.35, 0.8, C.stone).box(0, 0.35, 0, 0.66, 1.75, 0.66, C.white, C.stone)
-    .windows(0, 0.48, 0, 0.66, 0.66, 3, 6, 0.27, 0.12).box(0, 2.1, 0, 0.4, 0.16, 0.4, C.clay).build();
-  m.home3b = new Shape().box(-0.12, 0, 0, 0.5, 2.3, 0.72, 0xe2a47e, C.stone).windows(-0.12, 0.2, 0, 0.5, 0.72, 2, 7, 0.29, 0.12)
-    .box(0.24, 0, 0, 0.26, 1.6, 0.62, C.plaster, C.clay).build();
-
-  m.shop1a = new Shape().box(0, 0, 0, 0.78, 0.4, 0.62, C.plaster, C.stone).box(0, 0.24, 0.36, 0.78, 0.04, 0.16, C.teal)
-    .windows(0, 0.06, 0, 0.78, 0.62, 3, 1, 0.2, 0.15).box(0, 0.4, 0.2, 0.5, 0.12, 0.05, C.teal).build();
-  m.shop1b = new Shape().box(0, 0, 0, 0.74, 0.44, 0.66, 0xead9b8, C.stoneDark).box(0, 0.26, 0.38, 0.74, 0.04, 0.16, C.mustard)
-    .windows(0, 0.07, 0, 0.74, 0.66, 3, 1, 0.2, 0.15).build();
-  m.shop2a = new Shape().box(0, 0, 0, 0.82, 0.95, 0.76, 0x5fa7a5, C.stone).windows(0, 0.1, 0, 0.82, 0.76, 4, 3, 0.29, 0.14)
-    .box(0, 0.95, 0.3, 0.6, 0.18, 0.05, C.white).build();
-  m.shop2b = new Shape().box(0, 0, 0, 0.8, 0.5, 0.8, C.white, C.stone).box(-0.08, 0.5, -0.05, 0.56, 0.62, 0.56, C.teal, C.stone)
-    .windows(0, 0.1, 0, 0.8, 0.8, 4, 1, 0.3, 0.16).windows(-0.08, 0.6, -0.05, 0.56, 0.56, 3, 2, 0.24, 0.12).build();
-  m.shop3a = new Shape().box(0, 0, 0, 0.84, 0.4, 0.84, C.white, C.stone).box(0, 0.4, 0, 0.62, 2.5, 0.62, 0x3f8b94, C.teal)
-    .windows(0, 0.5, 0, 0.62, 0.62, 3, 9, 0.265, 0.15).prism(0, 2.9, 0, 0.05, 0.01, 0.6, 4, C.steel).build();
-  m.shop3b = new Shape().box(0, 0, 0, 0.8, 1.5, 0.8, 0x6fb3b0, C.stone).windows(0, 0.12, 0, 0.8, 0.8, 4, 5, 0.27, 0.14)
-    .box(0.05, 1.5, 0.05, 0.5, 1.0, 0.5, C.white, C.teal).windows(0.05, 1.6, 0.05, 0.5, 0.5, 3, 3, 0.29, 0.12).build();
-
-  const saw = (s: Shape, x: number, y: number, w: number, d: number) => {
-    const z0 = -d / 2, z1 = d / 2, x0 = x - w / 2, x1 = x + w / 2;
-    s.quad([x0, y, z1], [x1, y, z1], [x1, y + 0.2, z1], [x0, y, z1], C.steelDark)
-      .quad([x1, y, z0], [x0, y, z0], [x0, y, z0], [x1, y + 0.2, z0], C.steelDark)
-      .quad([x0, y, z1], [x1, y + 0.2, z1], [x1, y + 0.2, z0], [x0, y, z0], C.steel)
-      .quad([x1, y, z1], [x1, y, z0], [x1, y + 0.2, z0], [x1, y + 0.2, z1], 0x9fc0c9, 1);
-  };
-  const w1 = new Shape().box(0, 0, 0, 0.84, 0.36, 0.7, 0xc7a565);
-  saw(w1, -0.21, 0.36, 0.42, 0.7); saw(w1, 0.21, 0.36, 0.42, 0.7);
-  m.work1a = w1.build();
-  m.work1b = new Shape().box(-0.1, 0, 0, 0.56, 0.42, 0.74, C.steel, C.steelDark).prism(0.3, 0, 0.15, 0.13, 0.13, 0.5, 8, C.white)
-    .prism(0.3, 0, -0.18, 0.13, 0.13, 0.4, 8, C.white).build();
-  const w2 = new Shape().box(0, 0, 0, 0.88, 0.55, 0.8, 0xb98a4e);
-  saw(w2, -0.22, 0.55, 0.44, 0.8); saw(w2, 0.22, 0.55, 0.44, 0.8);
-  m.work2a = w2.prism(0.3, 0.5, -0.25, 0.08, 0.06, 0.8, 6, C.brick, C.coal).build();
-  m.work2b = new Shape().box(0, 0, 0.1, 0.86, 0.6, 0.6, C.steel, C.steelDark).windows(0, 0.2, 0.1, 0.86, 0.6, 4, 1, 0.2, 0.12)
-    .prism(-0.22, 0, -0.3, 0.09, 0.07, 1.25, 6, C.brick, C.coal).prism(0.1, 0, -0.3, 0.09, 0.07, 1.1, 6, C.brick, C.coal).build();
-  m.work3a = new Shape().box(0, 0, 0, 0.92, 0.85, 0.9, 0x9d7a48, C.steelDark).windows(0, 0.2, 0, 0.92, 0.9, 4, 2, 0.3, 0.14)
-    .prism(-0.25, 0.85, -0.2, 0.1, 0.08, 0.95, 6, C.brick, C.coal).prism(0.2, 0.85, 0.15, 0.2, 0.2, 0.35, 8, C.white).build();
-  m.work3b = new Shape().box(-0.15, 0, 0, 0.6, 1.3, 0.86, C.steel, C.steelDark).windows(-0.15, 0.25, 0, 0.6, 0.86, 3, 3, 0.33, 0.13)
-    .prism(0.3, 0, 0.2, 0.16, 0.16, 1.0, 8, C.mustard).prism(0.3, 0, -0.22, 0.11, 0.08, 1.8, 6, C.brick, C.coal).build();
+  for (let n = 0; n < LOOKS; n++) {
+    m[`home1${n}`] = house(n).build();
+    m[`home2${n}`] = flats(n).build();
+    m[`home3${n}`] = tower(n).build();
+    m[`shop1${n}`] = shop(n).build();
+    m[`shop2${n}`] = store(n).build();
+    m[`shop3${n}`] = skyscraper(n).build();
+    for (const level of [1, 2, 3]) m[`work${level}${n}`] = works(n, level).build();
+  }
 
   m.hall = new Shape().box(0, 0, 0, 2.8, 0.16, 2.8, C.stone).box(0, 0.16, 0, 2.2, 1.0, 1.5, C.plaster)
     .windows(0, 0.42, 0, 2.2, 1.5, 6, 1, 0.3, 0.24).roof(0, 1.16, 0, 2.36, 0.5, 1.7, C.teal, C.plaster)
-    .box(0, 0.16, 0.95, 1.0, 0.9, 0.5, C.white).box(0, 1.16, 0, 0.62, 1.5, 0.62, C.plaster)
+    .box(0, 0.16, 0.92, 1.0, 0.9, 0.36, C.plaster).roof2(0, 1.06, 0.98, 1.16, 0.36, 0.6, C.teal, C.white)
+    .column(-0.42, 1.2).column(-0.14, 1.2).column(0.14, 1.2).column(0.42, 1.2).box(0, 0.16, 1.22, 1.16, 0.06, 0.24, C.white).box(0, 0.16, 1.34, 1.3, 0.03, 0.14, C.stone)
+    .box(0, 0.24, 1.105, 0.2, 0.44, 0.02, 0x5b3a28).prism(-1.15, 0.16, 1.15, 0.03, 0.02, 0.5, 5, C.steelDark).prism(1.15, 0.16, 1.15, 0.03, 0.02, 0.5, 5, C.steelDark)
+    .prism(-1.15, 0.66, 1.15, 0.06, 0.06, 0.1, 6, 0xffc46b, 0xffc46b, NEON).prism(1.15, 0.66, 1.15, 0.06, 0.06, 0.1, 6, 0xffc46b, 0xffc46b, NEON).box(0, 1.16, 0, 0.62, 1.5, 0.62, C.plaster)
     .windows(0, 1.9, 0, 0.62, 0.62, 1, 1, 0.3, 0.3).prism(0, 2.66, 0, 0.5, 0, 0.8, 4, C.teal)
     .prism(0, 3.4, 0, 0.02, 0.02, 0.6, 4, C.steelDark).quad([0, 3.75, 0], [0.42, 3.8, 0], [0.42, 3.98, 0], [0, 4.0, 0], C.clay)
     .quad([0.42, 3.8, 0], [0, 3.75, 0], [0, 4.0, 0], [0.42, 3.98, 0], C.clay).build();
@@ -98,35 +196,76 @@ export function makeModels(): Models {
     .prism(0.8, 0.08, -0.7, 0.55, 0.4, 1.5, 10, C.white, C.coal).prism(-0.9, 0.08, -1.05, 0.16, 0.11, 2.6, 8, C.brick, C.coal)
     .prism(-0.3, 0.08, -1.05, 0.16, 0.11, 2.6, 8, C.brick, C.coal).build();
 
-  m.wall = new Shape().box(0, 0, 0, 1.0, 0.72, 0.5, C.stone, C.stoneDark).box(-0.3, 0.72, 0.17, 0.24, 0.16, 0.14, C.stone)
-    .box(0.2, 0.72, 0.17, 0.24, 0.16, 0.14, C.stone).box(-0.3, 0.72, -0.17, 0.24, 0.16, 0.14, C.stone)
-    .box(0.2, 0.72, -0.17, 0.24, 0.16, 0.14, C.stone).build();
-  m.wallpost = new Shape().box(0, 0, 0, 0.66, 0.92, 0.66, C.stoneDark, C.stone).build();
-  m.gate = new Shape().box(-0.42, 0, 0, 0.24, 1.15, 0.62, C.stoneDark, C.stone).box(0.42, 0, 0, 0.24, 1.15, 0.62, C.stoneDark, C.stone)
-    .box(0, 0.86, 0, 0.62, 0.24, 0.5, C.stone).box(0, 0.04, 0, 0.6, 0.6, 0.08, 0x7a5434).build();
+  // Walls sit on a battered base, with battlements either side of a walkway
+  const wall = new Shape();
+  wall.quad([-0.5, 0, 0.34], [0.5, 0, 0.34], [0.5, 0.3, 0.25], [-0.5, 0.3, 0.25], 0x6f6a62).quad([0.5, 0, -0.34], [-0.5, 0, -0.34], [-0.5, 0.3, -0.25], [0.5, 0.3, -0.25], 0x6f6a62)
+    .box(0, 0.3, 0, 1, 0.5, 0.5, 0xa39c8d, 0x77716a).box(0, 0.74, 0, 1.0, 0.06, 0.58, 0x8b8579, 0x77716a);
+  for (const z of [0.24, -0.24]) for (const x of [-0.375, -0.125, 0.125, 0.375]) wall.box(x, 0.8, z, 0.15, 0.17, 0.1, 0xada697);
+  for (let k = 0; k < 9; k++) {
+    // A few proud stones break up the flat face
+    const x = hash01(k * 3) * 0.86 - 0.43, y = 0.34 + hash01(k * 5) * 0.32, side = k % 2 ? 0.252 : -0.252;
+    wall.box(x, y, side, 0.13, 0.07, 0.02, k % 3 ? 0x918a7c : 0xbab3a3);
+  }
+  m.wall = wall.build();
+  m.wallpost = new Shape().box(0, 0, 0, 0.78, 0.3, 0.78, 0x6f6a62).box(0, 0.3, 0, 0.68, 0.72, 0.68, 0xa39c8d, 0x77716a).box(0, 1.0, 0, 0.8, 0.08, 0.8, 0x8b8579, 0x77716a)
+    .box(0.31, 1.08, 0.31, 0.16, 0.16, 0.16, 0xada697).box(-0.31, 1.08, 0.31, 0.16, 0.16, 0.16, 0xada697).box(0.31, 1.08, -0.31, 0.16, 0.16, 0.16, 0xada697).box(-0.31, 1.08, -0.31, 0.16, 0.16, 0.16, 0xada697)
+    .prism(0, 1.08, 0, 0.13, 0.17, 0.14, 7, 0x3a3532).prism(0, 1.2, 0, 0.12, 0, 0.24, 6, 0xff8a2a, 0xff8a2a, -2.5).build();
+  m.gate = new Shape().box(-0.42, 0, 0, 0.3, 1.35, 0.72, 0xa39c8d, 0x77716a).box(0.42, 0, 0, 0.3, 1.35, 0.72, 0xa39c8d, 0x77716a)
+    .box(0, 0.86, 0, 0.62, 0.3, 0.56, 0x8b8579).box(-0.42, 1.35, 0.2, 0.14, 0.16, 0.14, 0xada697).box(0.42, 1.35, 0.2, 0.14, 0.16, 0.14, 0xada697)
+    .box(-0.42, 1.35, -0.2, 0.14, 0.16, 0.14, 0xada697).box(0.42, 1.35, -0.2, 0.14, 0.16, 0.14, 0xada697).box(0, 0.04, 0, 0.6, 0.8, 0.08, 0x6b4426)
+    .box(0, 0.24, 0, 0.62, 0.05, 0.11, C.coal).box(0, 0.6, 0, 0.62, 0.05, 0.11, C.coal)
+    .box(-0.42, 0.8, 0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2).box(0.42, 0.8, 0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2)
+    .box(-0.42, 0.8, -0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2).box(0.42, 0.8, -0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2).build();
 
-  m.gun = new Shape().prism(0, 0, 0, 0.42, 0.34, 1.05, 8, C.stone).prism(0, 1.05, 0, 0.44, 0.44, 0.12, 8, C.steelDark, C.steel).build();
-  m.gunhead = new Shape().box(0, 1.17, -0.02, 0.34, 0.22, 0.42, C.teal).box(-0.08, 1.24, 0.4, 0.06, 0.07, 0.5, C.coal)
-    .box(0.08, 1.24, 0.4, 0.06, 0.07, 0.5, C.coal).build();
-  m.arc = new Shape().prism(0, 0, 0, 0.42, 0.3, 0.45, 6, C.stoneDark).prism(0, 0.45, 0, 0.12, 0.09, 1.0, 6, C.steelDark)
-    .prism(0, 0.7, 0, 0.26, 0.26, 0.06, 8, C.mustard).prism(0, 0.95, 0, 0.22, 0.22, 0.06, 8, C.mustard)
-    .prism(0, 1.2, 0, 0.18, 0.18, 0.06, 8, C.mustard).prism(0, 1.42, 0, 0.1, 0.19, 0.14, 8, C.spark, C.spark, 0.35)
-    .prism(0, 1.56, 0, 0.19, 0.06, 0.14, 8, C.spark, C.spark, 0.35).build();
-  m.mortar = new Shape().box(0, 0, 0, 0.9, 0.3, 0.9, C.stone, C.stoneDark).box(0, 0.3, 0.36, 0.9, 0.16, 0.14, 0xa5936a)
-    .box(0, 0.3, -0.36, 0.9, 0.16, 0.14, 0xa5936a).build();
+  const legs = (s: Shape, r: number, h: number) => {
+    for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + Math.PI / 4; s.prism(Math.sin(a) * r, 0, Math.cos(a) * r, 0.1, 0.07, h, 5, 0x5f6b70); }
+    return s;
+  };
+  m.gun = legs(new Shape().prism(0, 0, 0, 0.5, 0.46, 0.14, 8, 0x6f6a62, 0x8b8579).prism(0, 0.14, 0, 0.33, 0.27, 0.95, 8, 0xa39c8d), 0.36, 0.95)
+    .prism(0, 0.5, 0, 0.32, 0.32, 0.05, 8, C.steelDark).prism(0, 1.05, 0, 0.36, 0.48, 0.1, 8, C.steelDark).prism(0, 1.15, 0, 0.48, 0.48, 0.1, 8, 0x59656a, C.steel)
+    .prism(0, 1.25, 0, 0.2, 0.2, 0.04, 8, C.coal).build();
+  m.gunhead = new Shape().box(0, 1.28, -0.06, 0.36, 0.22, 0.44, C.teal, 0x23706b).box(0, 1.5, -0.1, 0.2, 0.08, 0.26, 0x23706b).box(0.23, 1.3, -0.08, 0.1, 0.18, 0.26, C.mustard).box(-0.23, 1.3, -0.08, 0.1, 0.18, 0.26, C.steelDark)
+    .box(-0.09, 1.36, 0.42, 0.055, 0.055, 0.56, C.coal).box(0.09, 1.36, 0.42, 0.055, 0.055, 0.56, C.coal).box(-0.09, 1.345, 0.68, 0.085, 0.085, 0.1, C.steelDark).box(0.09, 1.345, 0.68, 0.085, 0.085, 0.1, C.steelDark)
+    .box(0, 1.6, 0.02, 0.1, 0.08, 0.1, C.coal).box(0, 1.605, 0.075, 0.08, 0.06, 0.02, 0xdff2ff, 0xdff2ff, -4).build();
+  const arc = new Shape().prism(0, 0, 0, 0.5, 0.42, 0.18, 6, 0x6f6a62, 0x8b8579).prism(0, 0.18, 0, 0.36, 0.2, 0.3, 6, C.steelDark).prism(0, 0.45, 0, 0.11, 0.08, 1.15, 8, 0x2f383c);
+  for (let k = 0; k < 6; k++) arc.prism(0, 0.55 + k * 0.15, 0, 0.27 - k * 0.022, 0.27 - k * 0.022, 0.05, 10, 0xc97a35, 0xe0a052);
+  for (let k = 0; k < 3; k++) { const a = k * 2.094; arc.prism(Math.sin(a) * 0.34, 0.15, Math.cos(a) * 0.34, 0.045, 0.03, 0.75, 5, C.steel).prism(Math.sin(a) * 0.34, 0.9, Math.cos(a) * 0.34, 0.055, 0.02, 0.1, 6, C.spark, C.spark, -1.5); }
+  m.arc = arc.prism(0, 1.5, 0, 0.09, 0.2, 0.12, 10, C.spark, C.spark, -2).prism(0, 1.62, 0, 0.2, 0.2, 0.08, 10, C.spark, C.spark, -2).prism(0, 1.7, 0, 0.2, 0.07, 0.12, 10, C.spark, C.spark, -2).build();
+  const pit = new Shape().prism(0, 0, 0, 0.5, 0.47, 0.16, 10, 0x6f6a62, 0x57524c);
+  for (let k = 0; k < 10; k++) { const a = (k / 10) * 6.283; pit.blob(Math.sin(a) * 0.42, 0.22, Math.cos(a) * 0.42, 0.13, 0.62, k % 2 ? 0xa5936a : 0x94835c, k, 0); if (k % 2) pit.blob(Math.sin(a) * 0.42, 0.35, Math.cos(a) * 0.42, 0.12, 0.6, 0x9c8a62, k + 20, 0); }
+  m.mortar = pit.build();
   m.mortarhead = mortarBarrel();
+  m.lamp = new Shape().prism(0, 0, 0, 0.022, 0.014, 0.62, 5, 0x2f383c).box(0.07, 0.6, 0, 0.17, 0.02, 0.03, 0x2f383c).box(0.13, 0.575, 0, 0.07, 0.025, 0.045, 0xffd08a, 0x2f383c, -3).build();
 
-  m.nest = new Shape().prism(0, 0, 0, 1.0, 0.45, 1.5, 6, 0x3a1c36).prism(0, 1.5, 0, 0.45, 0, 1.9, 6, 0x5b2548)
-    .prism(0, 0.5, 0, 0.98, 0.8, 0.14, 6, 0xd0407c, 0xd0407c, 1).prism(0.95, 0, 0.3, 0.4, 0, 1.5, 5, 0x4a2142)
-    .prism(-0.8, 0, 0.6, 0.36, 0, 1.9, 5, 0x4a2142).prism(-0.2, 0, -1.0, 0.45, 0, 1.3, 5, 0x3a1c36).build();
-  m.spire = new Shape().prism(0, 0, 0, 0.3, 0, 1.5, 5, 0x4a2142).prism(0.3, 0, 0.12, 0.18, 0, 0.8, 5, 0x5b2548).build();
+  // The hive: ribbed spines curling around a burning core
+  const nest = new Shape().prism(0, 0, 0, 1.3, 0.8, 0.7, 9, 0x2a1026).prism(0, 0.7, 0, 0.8, 0.5, 0.9, 9, 0x3a1434).prism(0, 1.6, 0, 0.5, 0.0, 0.7, 9, 0xff2f86, 0xff2f86, -2.4)
+    .prism(0, 0.62, 0, 0.9, 0.8, 0.12, 9, 0xff2f86, 0xff2f86, -1.6).prism(0, 1.15, 0, 0.72, 0.64, 0.08, 9, 0xff2f86, 0xff2f86, -1.6);
+  for (let k = 0; k < 9; k++) {
+    const a = (k / 9) * 6.283, tall = 1.5 + hash01(k) * 1.6;
+    let x = Math.sin(a) * 1.15, z = Math.cos(a) * 1.15, y = 0, r = 0.2;
+    for (let q = 0; q < 5; q++) {
+      const nr = r * 0.72, lean = q < 2 ? 0.06 : -0.24;
+      nest.prism(x, y, z, r, nr, tall / 5 + 0.04, 5, q % 2 ? 0x4a1c40 : 0x35122e);
+      if (q === 2) nest.prism(x, y, z, r * 1.08, r, 0.07, 5, 0xff2f86, 0xff2f86, -1.4);
+      x += Math.sin(a) * lean; z += Math.cos(a) * lean; y += tall / 5; r = nr;
+    }
+  }
+  m.nest = nest.build();
+  m.spire = new Shape().prism(0, 0, 0, 0.26, 0.15, 0.6, 5, 0x35122e).prism(0.03, 0.6, 0, 0.15, 0, 1.0, 5, 0x54203f).prism(0.02, 0.56, 0, 0.165, 0.15, 0.07, 5, 0xff2f86, 0xff2f86, -1.4)
+    .prism(0.28, 0, 0.12, 0.15, 0, 0.8, 5, 0x4a1c40).blob(-0.24, 0.08, 0.1, 0.15, 0.8, 0x54203f, 3, 0).build();
 
-  m.pine = new Shape().prism(0, 0, 0, 0.07, 0.05, 0.25, 4, 0x6b4a33).prism(0, 0.2, 0, 0.36, 0.1, 0.5, 5, 0x4f7d45)
-    .prism(0, 0.55, 0, 0.26, 0, 0.55, 5, 0x5c8d4d).build();
-  m.oak = new Shape().prism(0, 0, 0, 0.07, 0.06, 0.3, 4, 0x6b4a33).prism(0, 0.26, 0, 0.2, 0.36, 0.26, 6, 0x6d9a45)
-    .prism(0, 0.52, 0, 0.36, 0.12, 0.3, 6, 0x7dab4e).build();
+  // Trees, each with a plain cousin for the far view
+  m.pine = new Shape().prism(0, 0, 0, 0.06, 0.04, 0.3, 5, 0x5b3d2a).prism(0, 0.18, 0, 0.4, 0.1, 0.42, 7, 0x2f5a33).prism(0, 0.45, 0, 0.32, 0.07, 0.4, 7, 0x38683a)
+    .prism(0, 0.72, 0, 0.24, 0.04, 0.36, 7, 0x427642).prism(0, 0.96, 0, 0.15, 0, 0.36, 7, 0x4e844a).build();
+  m.oak = new Shape().prism(0, 0, 0, 0.07, 0.045, 0.42, 5, 0x5b3d2a).blob(0, 0.62, 0, 0.32, 0.85, 0x558237, 1).blob(0.2, 0.48, 0.08, 0.2, 0.85, 0x4b7531, 2, 0).blob(-0.17, 0.52, -0.12, 0.21, 0.85, 0x618f3e, 3, 0).build();
+  m.birch = new Shape().prism(0, 0, 0, 0.035, 0.022, 0.7, 5, 0xddd8cb).blob(0, 0.82, 0, 0.22, 1.35, 0x8ea33c, 5, 0).blob(0.1, 0.6, 0.05, 0.14, 1.1, 0x7d9636, 6, 0).build();
+  m.pineFar = new Shape().prism(0, 0.1, 0, 0.36, 0, 1.15, 4, 0x3a6a3b).build();
+  m.oakFar = new Shape().prism(0, 0.25, 0, 0.24, 0.32, 0.25, 5, 0x4b7531).prism(0, 0.5, 0, 0.32, 0.06, 0.38, 5, 0x5a8739).build();
 
-  m.car = new Shape().box(0, 0.04, 0, 0.13, 0.08, 0.27, 0xffffff).box(0, 0.12, -0.02, 0.11, 0.06, 0.14, 0x3a4a52).build();
+  m.car = new Shape().box(0, 0.035, 0, 0.14, 0.065, 0.3, 0xffffff).box(0, 0.1, -0.02, 0.12, 0.055, 0.16, 0x1d2a30)
+    .box(0, 0.15, -0.02, 0.11, 0.012, 0.13, 0xffffff).box(0.045, 0.055, 0.152, 0.03, 0.025, 0.01, 0xfff0c8, 0xfff0c8, -5).box(-0.045, 0.055, 0.152, 0.03, 0.025, 0.01, 0xfff0c8, 0xfff0c8, -5)
+    .box(0.045, 0.06, -0.152, 0.03, 0.02, 0.01, 0xff2418, 0xff2418, -3).box(-0.045, 0.06, -0.152, 0.03, 0.02, 0.01, 0xff2418, 0xff2418, -3)
+    .box(0, 0.015, 0.09, 0.15, 0.045, 0.05, 0x15181a).box(0, 0.015, -0.09, 0.15, 0.045, 0.05, 0x15181a).build();
   return m;
 }
 

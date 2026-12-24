@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { N, Owner, SECTOR, SECTORS, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
 import type { Sim } from '../sim/sim';
+import { GLSL, dress, env } from './env';
 import { COLORS as C } from './models';
 
 export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
@@ -10,7 +11,11 @@ export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
 export class Ground {
   group = new THREE.Group();
   private land: THREE.Mesh;
-  private base: Float32Array; // unblighted colours
+  /** Forest, sand, blight and built-up share per tile: the ground shader paints from this. */
+  private splat = tex(N, THREE.RGBAFormat, THREE.LinearFilter);
+  /** Where grass may stand. */
+  free = tex(N, THREE.RedFormat, THREE.NearestFilter);
+  private wet = tex(N, THREE.RedFormat, THREE.LinearFilter);
   private map = tex(N, THREE.RGBAFormat, THREE.NearestFilter);
   private over = tex(N, THREE.RGBAFormat, THREE.NearestFilter);
   private mass = tex(N, THREE.RedFormat, THREE.LinearFilter);
@@ -20,13 +25,43 @@ export class Ground {
     uSector: { value: 0 }, uLines: { value: 0 }, uOverlay: { value: 0 }, uMassOn: { value: 0 }, uTime: { value: 0 },
     uPicked: { value: -1 }, uLine: { value: 0.1 },
   };
-  private ownersSeen = '';
 
   constructor(private sim: Sim) {
-    const { geo, base } = this.makeLand();
-    this.base = base;
-    this.land = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+    env.uSplat.value = this.splat;
+    const geo = this.makeLand();
+    this.land = new THREE.Mesh(geo, dress(new THREE.MeshLambertMaterial({ flatShading: true }), {
+      key: 'land',
+      frag: /* glsl */ `
+        vec2 g = vW.xz;
+        vec4 sp = texture2D(uSplat, g / ${N}.0);
+        vec4 broad = texture2D(uNoise, g * 0.011), mid = texture2D(uNoise, g * 0.06), fine = texture2D(uNoise, g * 0.31);
+        vec3 face = normalize(cross(dFdx(vW), dFdy(vW)));
+        float up = abs(face.y);
+        vec3 grass = mix(vec3(0.13, 0.25, 0.05), vec3(0.3, 0.4, 0.09), smoothstep(0.25, 0.75, broad.r + (mid.r - 0.5) * 0.5));
+        grass = mix(grass, vec3(0.46, 0.4, 0.15), smoothstep(0.56, 0.8, broad.g + (mid.b - 0.5) * 0.35) * 0.75);
+        grass = mix(grass, vec3(0.05, 0.11, 0.035), smoothstep(0.25, 0.7, sp.r + (mid.g - 0.5) * 0.5));
+        grass *= 0.68 + 0.64 * fine.b;
+        vec3 dirt = vec3(0.3, 0.21, 0.12) * (0.7 + 0.6 * fine.r);
+        grass = mix(grass, dirt, smoothstep(0.35, 0.9, sp.a + (mid.a - 0.5) * 0.6) * 0.4);
+        grass = mix(grass, dirt, smoothstep(0.7, 0.82, mid.a + (fine.g - 0.5) * 0.3) * 0.6);
+        vec3 sand = mix(vec3(0.56, 0.44, 0.25), vec3(0.36, 0.28, 0.17), smoothstep(-0.02, -0.25, vW.y)) * (0.8 + 0.4 * fine.r);
+        vec3 c = mix(grass, sand, smoothstep(0.25, 0.6, sp.g + (mid.r - 0.5) * 0.45));
+        c = mix(c, vec3(0.03, 0.1, 0.12), smoothstep(-0.2, -0.6, vW.y));
+        float rock = smoothstep(0.1, 0.5, vW.y);
+        float layer = texture2D(uNoise, vec2(vW.y * 0.23, broad.r * 0.3)).r;
+        vec3 stone = mix(vec3(0.2, 0.17, 0.16), vec3(0.42, 0.36, 0.31), layer) * (0.75 + 0.5 * fine.g);
+        stone = mix(stone, vec3(0.13, 0.2, 0.06), smoothstep(0.72, 0.95, up) * (1.0 - smoothstep(1.5, 3.5, vW.y)) * 0.8);
+        float snow = smoothstep(3.6, 5.2, vW.y + (mid.r - 0.5) * 2.4) * smoothstep(0.35, 0.6, up);
+        c = mix(c, mix(stone, vec3(0.86, 0.9, 0.98), snow), rock);
+        float sick = smoothstep(0.2, 0.75, sp.b + (mid.r - 0.5) * 0.5);
+        c = mix(c, mix(vec3(0.055, 0.02, 0.06), vec3(0.13, 0.045, 0.1), fine.b), sick * 0.96);
+        float vein = pow(1.0 - abs(mid.g * 2.0 - 1.0), 14.0) + pow(1.0 - abs(texture2D(uNoise, g * 0.13).r * 2.0 - 1.0), 18.0) * 0.6;
+        float beat = 0.55 + 0.45 * sin(uTime * 1.7 - length(g - floor(g / ${SECTOR}.0) * ${SECTOR}.0 - ${SECTOR / 2}.0) * 0.45);
+        totalEmissiveRadiance += vec3(1.0, 0.1, 0.42) * vein * sick * beat * (0.3 + uNight * 0.75);
+        diffuseColor.rgb = c;`,
+    }));
     this.land.receiveShadow = true;
+    this.land.castShadow = true;
     this.group.add(this.land);
 
     const drape = new THREE.Mesh(geo, new THREE.ShaderMaterial({
@@ -60,7 +95,7 @@ export class Ground {
           float d = texture2D(uMass, uv).r;
           float n = sin(vP.x * 1.7 + uTime * 2.0) * sin(vP.y * 1.9 - uTime * 1.6) * 0.05;
           float a = smoothstep(0.05, 0.16, d + n * step(0.02, d));
-          vec3 hot = mix(vec3(0.27, 0.05, 0.2), vec3(0.93, 0.16, 0.42), smoothstep(0.15, 0.7, d));
+          vec3 hot = mix(vec3(0.2, 0.01, 0.1), vec3(2.6, 0.18, 0.75), smoothstep(0.12, 0.75, d));
           c = blend(c, hot, a * uMassOn);
           if (c.a < 0.004) discard;
           gl_FragColor = vec4(c.rgb, c.a);
@@ -71,17 +106,68 @@ export class Ground {
     this.group.add(drape);
 
     const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(N, N).rotateX(-Math.PI / 2).translate(N / 2, -0.16, N / 2),
-      new THREE.MeshLambertMaterial({ color: C.water, transparent: true, opacity: 0.82 }),
+      new THREE.PlaneGeometry(N, N).rotateX(-Math.PI / 2).translate(N / 2, -0.13, N / 2),
+      new THREE.ShaderMaterial({
+        transparent: true, depthWrite: false,
+        uniforms: { ...env, uWet: { value: this.wet } },
+        vertexShader: 'varying vec3 vW; varying float vD; void main() { vW = position; vec4 m = viewMatrix * vec4(position, 1.0); vD = -m.z; gl_Position = projectionMatrix * m; }',
+        fragmentShader: /* glsl */ `
+          ${GLSL}
+          uniform sampler2D uWet; varying vec3 vW; varying float vD;
+          void main() {
+            vec2 g = vW.xz;
+            float deep = texture2D(uWet, g / ${N}.0).r;
+            if (deep < 0.02) discard;
+            vec2 a = texture2D(uNoise, g * 0.05 + vec2(0.0, uTime * 0.022)).rg - 0.5;
+            vec2 b = texture2D(uNoise, g * 0.17 + vec2(uTime * 0.02, -uTime * 0.03)).ba - 0.5;
+            vec3 n = normalize(vec3((a.x + b.x) * 0.55, 1.0, (a.y + b.y) * 0.55));
+            vec3 v = normalize(cameraPosition - vW);
+            float facing = max(dot(n, v), 0.0), fres = 0.04 + 0.96 * pow(1.0 - facing, 4.0);
+            float shade = cloudShade(g);
+            vec3 body = mix(vec3(0.07, 0.36, 0.36), vec3(0.012, 0.09, 0.16), smoothstep(0.35, 0.95, deep));
+            vec3 c = body * (uSkyCol * 1.2 + uSunCol * max(uSunDir.y, 0.0) * shade * 0.9);
+            c += uSkyCol * fres * 1.4;
+            float glint = pow(max(dot(reflect(-v, normalize(n + vec3(b.y, 0.0, b.x) * 0.5)), uSunDir), 0.0), 110.0);
+            c += uSunCol * glint * mix(5.0, 1.1, uNight) * shade;
+            vec3 lamps = lampLight(vec3(g.x, 0.0, g.y) + vec3(n.x, 0.0, n.z) * 2.5);
+            c += lamps * (body * 2.0 + 0.16 + pow(facing, 3.0) * 0.12);
+            float line = texture2D(uNoise, g * 0.24 + uTime * 0.012).b;
+            float swash = sin(deep * 26.0 - uTime * 1.3 + line * 5.0) * 0.5 + 0.5;
+            float foam = smoothstep(0.62, 0.3, deep + line * 0.24) * smoothstep(0.45, 0.8, swash * 0.7 + line * 0.45);
+            c = mix(c, (uSkyCol + uSunCol * shade * 0.8) * 0.85 + lamps, foam * 0.75);
+            gl_FragColor = vec4(withFog(c, vD), mix(0.55, 0.94, smoothstep(0.2, 0.7, deep)) + foam * 0.2);
+          }`,
+      }),
     );
     this.group.add(water);
 
     // The map sits on a slab, so its edge looks deliberate.
     const slab = new THREE.Mesh(
       new THREE.BoxGeometry(N, 5, N).translate(N / 2, -3.3, N / 2),
-      new THREE.MeshLambertMaterial({ color: 0x8a7558 }),
+      dress(new THREE.MeshLambertMaterial({ color: 0x6b5844 }), {
+        key: 'slab',
+        frag: 'float bed = texture2D(uNoise, vec2((vW.x + vW.z) * 0.02, vW.y * 0.35)).r; diffuseColor.rgb *= 0.35 + bed * 1.1;',
+      }),
     );
     this.group.add(slab);
+
+    // Below it, a slow sea of mist fills what would otherwise be empty background.
+    const mist = new THREE.Mesh(
+      new THREE.PlaneGeometry(N * 14, N * 14).rotateX(-Math.PI / 2).translate(N / 2, -9, N / 2),
+      new THREE.ShaderMaterial({
+        uniforms: env,
+        vertexShader: 'varying vec2 vP; void main() { vP = position.xz; gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0); }',
+        fragmentShader: /* glsl */ `
+          ${GLSL}
+          varying vec2 vP;
+          void main() {
+            float n = texture2D(uNoise, vP * 0.0028 + uTime * 0.0012).r * 0.6 + texture2D(uNoise, vP * 0.009 - uTime * 0.002).g * 0.4;
+            vec3 c = mix(uFogCol * mix(vec3(0.5, 0.66, 0.85), vec3(0.42), uNight), uFogCol + uSunCol * 0.18, smoothstep(0.3, 0.72, n));
+            gl_FragColor = vec4(c, 1.0);
+          }`,
+      }),
+    );
+    this.group.add(mist);
     this.refresh();
   }
 
@@ -102,45 +188,55 @@ export class Ground {
           }
         const r = hash01(z * W + x + 5);
         // Only corners fully inside rock rise, so every buildable tile stays flat.
-        if (rock === n) h[z * W + x] = 0.9 + r * 1.5 + this.rockDepth(x, z) * 0.75;
+        if (rock === n) {
+          const d = this.rockDepth(x, z);
+          h[z * W + x] = 0.7 + r * 1.3 + d * (0.75 + r * 0.9);
+        }
         else if (wet && wet + ford === n) h[z * W + x] = ford ? -0.2 : -0.6;
         else if (ford === n) h[z * W + x] = -0.12;
       }
-    const pos = new Float32Array(TILES * 18), col = new Float32Array(TILES * 18);
-    const c = new THREE.Color(), c2 = new THREE.Color();
+    const shift = this.smoothShore(W);
+    const pos = new Float32Array(TILES * 18);
     let p = 0;
     for (let z = 0; z < N; z++)
       for (let x = 0; x < N; x++) {
-        const k = t[idx(x, z)];
         const a = h[z * W + x], b = h[z * W + x + 1], d = h[(z + 1) * W + x], e = h[(z + 1) * W + x + 1];
         const flip = (x + z) % 2 === 0;
         const tris = flip
           ? [[x, a, z], [x, d, z + 1], [x + 1, e, z + 1], [x, a, z], [x + 1, e, z + 1], [x + 1, b, z]]
           : [[x, a, z], [x, d, z + 1], [x + 1, b, z], [x + 1, b, z], [x, d, z + 1], [x + 1, e, z + 1]];
         for (let v = 0; v < 6; v++) {
-          const tri = v < 3 ? 0 : 1;
-          const r = hash01(idx(x, z) * 2 + tri);
-          if (k === T.Mountain) {
-            const top = Math.max(...tris.slice(tri * 3, tri * 3 + 3).map((q) => q[1]));
-            c.set(C.rock).lerp(c2.set(C.rockHigh), Math.min(1, top / 5) * 0.9 + r * 0.1);
-          } else if (k === T.Water) c.set(C.sand).lerp(c2.set(C.waterDeep), 0.75);
-          else if (k === T.Ford) c.set(C.ford).lerp(c2.set(C.sand), 0.4 + r * 0.3);
-          else if (k === T.Forest) c.set(C.forest).lerp(c2.set(C.grassDark), r * 0.5);
-          else {
-            const broad = Math.sin(x * 0.21) * Math.sin(z * 0.17 + 1) * 0.5 + 0.5;
-            c.set(C.grass).lerp(c2.set(C.grassDark), broad * 0.6 + r * 0.3);
-            if (this.nearWater(x, z)) c.lerp(c2.set(C.sand), 0.65);
-          }
-          pos.set(tris[v], p);
-          col.set([c.r, c.g, c.b], p);
+          const [px, py, pz] = tris[v], c = (pz * W + px) * 2;
+          pos[p] = px + shift[c]; pos[p + 1] = py; pos[p + 2] = pz + shift[c + 1];
           p += 3;
         }
       }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.computeVertexNormals();
-    return { geo, base: col.slice() };
+    return geo;
+  }
+
+  /** Slides the corners along a shoreline so banks curve instead of stepping from tile to tile. For looks only. */
+  private smoothShore(W: number): Float32Array {
+    const t = this.sim.terrain, out = new Float32Array(W * W * 2);
+    const wet = (x: number, z: number) => +(t[idx(Math.min(N - 1, Math.max(0, x)), Math.min(N - 1, Math.max(0, z)))] === T.Water);
+    for (let z = 1; z < N; z++)
+      for (let x = 1; x < N; x++) {
+        const near = wet(x, z) + wet(x - 1, z) + wet(x, z - 1) + wet(x - 1, z - 1);
+        if (near === 0 || near === 4) continue;
+        let sum = 0, gx = 0, gz = 0, all = 0;
+        for (let dz = -3; dz < 3; dz++)
+          for (let dx = -3; dx < 3; dx++) {
+            const ox = dx + 0.5, oz = dz + 0.5, k = Math.exp(-(ox * ox + oz * oz) / 4), w = wet(x + dx, z + dz) * k;
+            sum += w; gx += w * ox; gz += w * oz; all += k;
+          }
+        // The blurred slope says which way the water lies, and how far off the true bank this corner sits.
+        const g = Math.hypot(gx, gz) || 1, far = Math.max(-0.45, Math.min(0.45, ((0.5 - sum / all) * all) / g * 1.6));
+        out[(z * W + x) * 2] = (gx / g) * far;
+        out[(z * W + x) * 2 + 1] = (gz / g) * far;
+      }
+    return out;
   }
 
   private rockDepth(x: number, z: number): number {
@@ -188,35 +284,27 @@ export class Ground {
     });
     this.owner.needsUpdate = true;
 
-    const key = [...sim.owners].join();
-    if (key !== this.ownersSeen) {
-      this.ownersSeen = key;
-      this.paintBlight();
-    }
+    this.paintSplat();
   }
 
-  private paintBlight() {
-    const attr = this.land.geometry.getAttribute('color') as THREE.BufferAttribute;
-    const col = attr.array as Float32Array;
-    col.set(this.base);
-    const b = new THREE.Color(C.blight);
-    for (const s of this.sim.nests()) {
-      const [cx, cz] = sectorCentre(s);
-      for (let z = cz - 24; z < cz + 24; z++)
-        for (let x = cx - 24; x < cx + 24; x++) {
-          const i = idx(x, z);
-          const d = Math.hypot(x - cx, z - cz) + (hash01(i) - 0.5) * 6 + Math.sin(x * 0.6) * 1.5 + Math.sin(z * 0.5) * 1.5;
-          const k = Math.min(1, Math.max(0, (21 - d) / 7)) * 0.92;
-          if (k <= 0 || this.sim.terrain[i] === T.Water) continue;
-          for (let v = 0; v < 6; v++) {
-            const p = i * 18 + v * 3;
-            col[p] += (b.r - col[p]) * k;
-            col[p + 1] += (b.g - col[p + 1]) * k;
-            col[p + 2] += (b.b - col[p + 2]) * k;
-          }
-        }
-    }
-    attr.needsUpdate = true;
+  private paintSplat() {
+    const { sim } = this, t = sim.terrain;
+    const d = this.splat.image.data as Uint8Array, f = this.free.image.data as Uint8Array, w = this.wet.image.data as Uint8Array;
+    const nests = sim.nests().map(sectorCentre);
+    for (let z = 0; z < N; z++)
+      for (let x = 0; x < N; x++) {
+        const i = idx(x, z), k = t[i], s = sim.at[i] ? sim.structs[sim.at[i] - 1] : null;
+        const solid = s && s.kind !== 'wall' && s.kind !== 'gate';
+        d[i * 4] = k === T.Forest && !sim.road[i] && !solid ? 255 : 0;
+        d[i * 4 + 1] = k === T.Water || k === T.Ford || this.nearWater(x, z) ? 255 : 0;
+        let sick = 0;
+        for (const [nx, nz] of nests) sick = Math.max(sick, Math.min(1, Math.max(0, (24 - Math.hypot(x - nx, z - nz)) / 10)));
+        d[i * 4 + 2] = sick * 255;
+        d[i * 4 + 3] = solid ? 255 : s ? 150 : sim.road[i] ? 60 : 0;
+        f[i] = (k === T.Grass || k === T.Forest) && !sim.road[i] && !sim.at[i] && sick < 0.3 ? (sim.zone[i] ? 120 : 255) : 0;
+        w[i] = k === T.Water ? 255 : k === T.Ford ? 110 : 0;
+      }
+    this.splat.needsUpdate = this.free.needsUpdate = this.wet.needsUpdate = true;
   }
 
   setOverlay(o: Overlay) {

@@ -2,143 +2,217 @@ import * as THREE from 'three';
 import { Breed, KINDS, N } from '../sim/config';
 import type { FlowField } from '../sim/flow';
 import type { Sim, SimEvent } from '../sim/sim';
-import { COLORS } from './models';
+import { env } from './env';
+import type { LightField } from './lightfield';
+import { Beams, Puffs, Stains } from './particles';
+import { litMaterial } from './buildings';
 
-const SPLAT = [0x9a2a62, 0xb99a4a, 0x5b8296, 0xd0552a, 0x9a2a62];
-const LINES = 500, BITS = 1400, BLASTS = 48;
+/** Splash colour by breed. */
+const GOO = [[0.32, 0.02, 0.16], [0.36, 0.24, 0.05], [0.08, 0.16, 0.24], [0.42, 0.1, 0.02], [0.4, 0.02, 0.12]];
+const FIRE = [1, 0.42, 0.12], VOLT = [0.35, 0.75, 1];
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
-/** Tracers, lightning, shells, blasts and splatter. All pooled, none of it affects the game. */
+/** Everything that flashes, burns, smokes or drives past. All for show: none of it affects the game. */
 export class Effects {
   group = new THREE.Group();
-  private lines: THREE.LineSegments;
-  private lineLife = new Float32Array(LINES);
-  private lineCol = new Float32Array(LINES * 3);
-  private lineAt = 0;
-  private bits: THREE.Points;
-  private bitVel = new Float32Array(BITS * 3);
-  private bitLife = new Float32Array(BITS);
-  private bitAt = 0;
-  private blasts: THREE.InstancedMesh;
-  private blastList: { x: number; z: number; t: number; size: number }[] = [];
+  /** How hard the camera should be shaking right now. */
+  shake = 0;
+  private fire = new Puffs(900, true);
+  private smoke = new Puffs(600, false);
+  private beams = new Beams(500);
+  private stains = new Stains(600);
   private shells: THREE.InstancedMesh;
   private shellList: { x: number; z: number; tx: number; tz: number; t: number; time: number }[] = [];
+  private flashes: { x: number; z: number; r: number; c: number[]; k: number; t: number; life: number }[] = [];
+  private cones: THREE.InstancedMesh;
   private cars: THREE.InstancedMesh;
   private carList: { from: number; to: number; k: number; field: FlowField }[] = [];
   private m = new THREE.Matrix4();
+  private puffWait = 0;
+  private clock = 0;
 
-  constructor(private sim: Sim, car: THREE.BufferGeometry) {
-    const lg = new THREE.BufferGeometry();
-    lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(LINES * 6), 3));
-    lg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(LINES * 6), 3));
-    this.lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
-    const bg = new THREE.BufferGeometry();
-    bg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(BITS * 3).fill(-50), 3));
-    bg.setAttribute('color', new THREE.BufferAttribute(new Float32Array(BITS * 3), 3));
-    this.bits = new THREE.Points(bg, new THREE.PointsMaterial({ size: 0.13, vertexColors: true, sizeAttenuation: true }));
-    this.blasts = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xff8f3a, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }), BLASTS);
-    this.shells = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.13, 0), new THREE.MeshBasicMaterial({ color: 0x2b2b2e }), 64);
-    this.cars = new THREE.InstancedMesh(car, new THREE.MeshLambertMaterial({ vertexColors: true }), 160);
-    const paint = [0xffffff, 0xd2553f, 0x2f8f8a, 0xe0ab3c, 0x4a5a63, 0xb9c4c4];
+  constructor(private sim: Sim, car: THREE.BufferGeometry, private lights: LightField) {
+    this.shells = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.11, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.2, 0.7) }), 64);
+    const geo = car.clone();
+    geo.setAttribute('lit', new THREE.InstancedBufferAttribute(new Float32Array(160).fill(1), 1));
+    this.cars = new THREE.InstancedMesh(geo, litMaterial(), 160);
+    this.cars.castShadow = this.cars.receiveShadow = true;
+    const paint = [0xf5f5f2, 0xc23b27, 0x1f6f78, 0xe0a030, 0x2f3b44, 0x9fb1b8, 0x3c6e47, 0x7c2f3e];
     for (let i = 0; i < 160; i++) this.cars.setColorAt(i, new THREE.Color(paint[i % paint.length]));
-    for (const o of [this.lines, this.bits, this.blasts, this.shells, this.cars]) o.frustumCulled = false;
-    this.blasts.count = this.shells.count = this.cars.count = 0;
-    this.group.add(this.lines, this.bits, this.blasts, this.shells, this.cars);
+
+    const beam = new THREE.CylinderGeometry(1, 0.05, 1, 20, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5);
+    this.cones = new THREE.InstancedMesh(beam, new THREE.ShaderMaterial({
+      uniforms: env, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+      vertexShader: `varying float vL; varying vec3 vN, vV;
+        void main() { vL = position.z; vec4 w = instanceMatrix * vec4(position, 1.0); vN = normalize(mat3(instanceMatrix) * vec3(position.xy, 0.0)); vV = normalize(cameraPosition - w.xyz); gl_Position = projectionMatrix * viewMatrix * w; }`,
+      fragmentShader: `uniform float uNight; varying float vL; varying vec3 vN, vV;
+        void main() { float rim = pow(abs(dot(normalize(vN), vV)), 1.6); gl_FragColor = vec4(vec3(0.75, 0.88, 1.0) * rim * pow(1.0 - vL, 1.4) * 0.42 * uNight, 1.0); }`,
+    }), 120);
+    this.cones.renderOrder = 6;
+    for (const o of [this.shells, this.cones, this.cars]) { o.frustumCulled = false; o.count = 0; }
+    this.group.add(this.stains.mesh, this.shells, this.cones, this.cars, this.smoke.mesh, this.fire.mesh, this.beams.mesh);
   }
 
-  private line(x0: number, y0: number, z0: number, x1: number, y1: number, z1: number, c: number[], life: number) {
-    const i = this.lineAt;
-    this.lineAt = (i + 1) % LINES;
-    (this.lines.geometry.getAttribute('position').array as Float32Array).set([x0, y0, z0, x1, y1, z1], i * 6);
-    this.lineCol.set(c, i * 3);
-    this.lineLife[i] = life;
+  private flash(x: number, z: number, r: number, c: number[], k: number, life: number) {
+    if (this.flashes.length > 260) this.flashes.shift();
+    this.flashes.push({ x, z, r, c, k, t: 0, life });
   }
 
-  burst(x: number, y: number, z: number, n: number, color: number, power: number, life = 0.7) {
-    const p = this.bits.geometry.getAttribute('position').array as Float32Array;
-    const c = this.bits.geometry.getAttribute('color').array as Float32Array;
-    const k = new THREE.Color(color);
-    for (; n > 0; n--) {
-      const i = this.bitAt, a = Math.random() * 6.28, s = Math.random() * power;
-      this.bitAt = (i + 1) % BITS;
-      p.set([x, y, z], i * 3);
-      c.set([k.r, k.g, k.b], i * 3);
-      this.bitVel.set([Math.cos(a) * s, 0.8 + Math.random() * power, Math.sin(a) * s], i * 3);
-      this.bitLife[i] = life * (0.6 + Math.random() * 0.8);
+  /** A fireball: white flash, rolling flame, flung sparks, then smoke that hangs about. */
+  private blast(x: number, z: number, size: number, y = 0.2) {
+    this.fire.add({ x, y: y + 0.3, z, size: size * 1.5, life: 0.14, r: 9, g: 7, b: 4.5 });
+    for (let i = 0; i < 7 + size * 3; i++) {
+      const a = rnd(0, 6.28), v = rnd(0.4, 2.2) * size;
+      this.fire.add({ x, y: y + rnd(0, 0.3), z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(0.8, 2.6) * Math.sqrt(size), size: size * rnd(0.16, 0.34), grow: size * 0.3, life: rnd(0.3, 0.75), r: 4.2, g: 1.7, b: 0.5, drag: 3.2 });
     }
-    this.bits.geometry.getAttribute('color').needsUpdate = true;
+    for (let i = 0; i < 8 + size * 4; i++) {
+      const a = rnd(0, 6.28), v = rnd(2, 6) * Math.sqrt(size);
+      this.fire.add({ x, y, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(2, 5.5), size: 0.05, life: rnd(0.4, 1), r: 8, g: 4, b: 1.4, weight: 9, drag: 0.8 });
+    }
+    for (let i = 0; i < 4 + size * 2; i++) {
+      const a = rnd(0, 6.28), v = rnd(0.2, 1) * size;
+      this.smoke.add({ x, y: y + 0.2, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(0.5, 1.4), size: size * 0.28, grow: size * 0.75, life: rnd(1.2, 2.6), r: 0.2, g: 0.17, b: 0.16, a: 0.62, drag: 1.4 });
+    }
+    // Dust ring racing outwards
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 9) * 6.28, v = 4.2 * size;
+      this.smoke.add({ x, y: 0.1, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, size: 0.16 * size, grow: 0.4 * size, life: 0.7, r: 0.5, g: 0.4, b: 0.28, a: 0.38, drag: 5 });
+    }
+    this.flash(x, z, size * 3.6, FIRE, 3.6, 0.45);
+    this.stains.add(x, z, size * 0.95, [0.035, 0.028, 0.025]);
   }
 
-  /** `detail` is false when zoomed out far enough that sparks would be invisible. */
-  play(events: SimEvent[], detail: boolean) {
+  /** `near` is false when zoomed out far enough that small effects would be invisible. */
+  play(events: SimEvent[], near: boolean, eye: { x: number; z: number; span: number }) {
+    const jolt = (x: number, z: number, k: number) => {
+      this.shake = Math.min(1, this.shake + k * Math.max(0, 1 - Math.hypot(x - eye.x, z - eye.z) / (eye.span * 0.9 + 4)));
+    };
     for (const e of events) {
-      if (e.k === 'boom') this.blastList.push({ x: e.x, z: e.z, t: 0, size: 2 });
-      else if (e.k === 'shell') this.shellList.push({ ...e, t: 0 });
-      else if (e.k === 'lost') {
-        const c = e.size / 2, big = e.size > 1;
-        this.blastList.push({ x: e.x + c, z: e.z + c, t: 0, size: big ? 3 : 1 });
-        this.burst(e.x + c, 0.4, e.z + c, big ? 60 : 14, KINDS[e.kind].power ? COLORS.steel : COLORS.clay, big ? 4 : 2.4, 1);
-      } else if (!detail) continue;
-      else if (e.k === 'shot') this.line(e.x, 1.3, e.z, e.tx, 0.2, e.tz, [1, 0.8, 0.4], 0.07);
-      else if (e.k === 'die') e.breed === Breed.Breaker ? this.burst(e.x, 0.8, e.z, 50, 0x9a2a62, 4, 1.2) : this.burst(e.x, 0.2, e.z, 4, SPLAT[e.breed], 1.7);
-      else if (e.k === 'arc') {
+      if (e.k === 'boom') {
+        this.blast(e.x, e.z, 1.25);
+        jolt(e.x, e.z, 0.22);
+      } else if (e.k === 'shell') {
+        this.shellList.push({ ...e, t: 0 });
+        this.fire.add({ x: e.x, y: 0.9, z: e.z, size: 0.55, life: 0.16, r: 7, g: 4, b: 1.6 });
+        for (let i = 0; i < 4; i++) this.smoke.add({ x: e.x, y: 0.8, z: e.z, vx: rnd(-0.6, 0.6), vz: rnd(-0.6, 0.6), vy: rnd(0.6, 1.8), size: 0.16, grow: 0.5, life: rnd(0.7, 1.4), r: 0.55, g: 0.52, b: 0.5, a: 0.45, drag: 2 });
+        this.flash(e.x, e.z, 3, FIRE, 2.6, 0.2);
+      } else if (e.k === 'lost') {
+        const c = e.size / 2, wall = e.kind === 'wall' || e.kind === 'gate';
+        this.blast(e.x + c, e.z + c, e.size > 1 ? 2.6 : wall ? 0.7 : 1.4, 0.4);
+        for (let i = 0; i < (e.size > 1 ? 14 : 6); i++) this.smoke.add({ x: e.x + rnd(0, e.size), y: rnd(0.1, 0.8), z: e.z + rnd(0, e.size), vy: rnd(0.2, 0.8), vx: rnd(-0.4, 0.4), vz: rnd(-0.4, 0.4), size: 0.35 * c + 0.2, grow: 1.1, life: rnd(2, 4.5), r: 0.33, g: 0.29, b: 0.26, a: 0.6, drag: 0.8 });
+        jolt(e.x, e.z, KINDS[e.kind].size > 1 ? 0.8 : 0.12);
+      } else if (e.k === 'shot') {
+        const d = Math.hypot(e.tx - e.x, e.tz - e.z) || 1, ux = (e.tx - e.x) / d, uz = (e.tz - e.z) / d, side = Math.random() < 0.5 ? 0.09 : -0.09;
+        const mx = e.x + ux * 0.75 - uz * side, mz = e.z + uz * 0.75 + ux * side;
+        this.flash(mx, mz, 1.9, FIRE, 1.7, 0.09);
+        if (!near) { this.beams.add([mx, 1.4, mz, e.tx, 0.2, e.tz], [2.2, 1.2, 0.4], 0.16, 0.07); continue; }
+        // A short streak somewhere along the path reads as a bullet; a full line reads as a laser.
+        const k = rnd(0.15, 0.6), at = (q: number) => [mx + (e.tx - mx) * q, 1.4 + (0.2 - 1.4) * q, mz + (e.tz - mz) * q];
+        this.beams.add([...at(k), ...at(Math.min(1, k + 0.38))], [5, 2.6, 0.8], 0.045, 0.07);
+        this.fire.add({ x: mx, y: 1.4, z: mz, size: rnd(0.16, 0.3), life: 0.06, r: 8, g: 5, b: 2 });
+        this.fire.add({ x: e.tx, y: 0.2, z: e.tz, vy: 2, vx: rnd(-1.5, 1.5), vz: rnd(-1.5, 1.5), size: 0.04, life: 0.25, r: 7, g: 4, b: 1.5, weight: 7 });
+      } else if (e.k === 'die') {
+        const c = GOO[e.breed], big = e.breed === Breed.Breaker;
+        if (big || Math.random() < 0.55) this.stains.add(e.x + rnd(-0.1, 0.1), e.z + rnd(-0.1, 0.1), big ? 1.9 : rnd(0.2, 0.42), c);
+        if (big) { this.blast(e.x, e.z, 1.9, 0.6); jolt(e.x, e.z, 0.4); }
+        if (!near) continue;
+        for (let i = 0; i < (big ? 26 : 3); i++) this.smoke.add({ x: e.x, y: 0.2, z: e.z, vx: rnd(-1.6, 1.6), vz: rnd(-1.6, 1.6), vy: rnd(0.8, 2.6), size: big ? 0.14 : 0.055, life: rnd(0.35, 0.8), r: c[0] * 2.5, g: c[1] * 2.5, b: c[2] * 2.5, a: 1.6, weight: 7 });
+      } else if (e.k === 'arc') {
         const [x, z] = e.pts;
+        this.flash(x, z, 4, VOLT, 3, 0.18);
         for (let k = 2; k < e.pts.length; k += 2) {
-          let ax = x, ay = 1.5, az = z;
-          for (let s = 1; s <= 3; s++) {
-            const f = s / 3, j = s < 3 ? 0.45 : 0;
-            const bx = x + (e.pts[k] - x) * f + (Math.random() - 0.5) * j, bz = z + (e.pts[k + 1] - z) * f + (Math.random() - 0.5) * j;
-            const by = 1.5 + (0.2 - 1.5) * f + (Math.random() - 0.3) * j;
-            this.line(ax, ay, az, bx, by, bz, [0.55, 0.9, 1], 0.16);
-            ax = bx; ay = by; az = bz;
+          const tx = e.pts[k], tz = e.pts[k + 1], steps = 5;
+          let p = [x, 1.68, z];
+          for (let i = 1; i <= steps; i++) {
+            const f = i / steps, j = i < steps ? 0.42 : 0;
+            const q = [x + (tx - x) * f + rnd(-j, j), 1.68 + (0.2 - 1.68) * f + rnd(-j, j) * 0.7, z + (tz - z) * f + rnd(-j, j)];
+            this.beams.add([...p, ...q], [1.1, 2.6, 5], near ? 0.06 : 0.16, 0.2);
+            p = q;
           }
+          this.flash(tx, tz, 1.6, VOLT, 1.6, 0.16);
+          this.fire.add({ x: tx, y: 0.25, z: tz, size: 0.32, life: 0.14, r: 1.4, g: 3.4, b: 6 });
         }
       }
     }
-    if (this.blastList.length > BLASTS) this.blastList.splice(0, this.blastList.length - BLASTS);
     if (this.shellList.length > 64) this.shellList.splice(0, this.shellList.length - 64);
   }
 
   /** `dt` is game time, so effects slow down and freeze along with the battle. */
-  update(dt: number, showCars: boolean, bitSize: number) {
-    const lc = this.lines.geometry.getAttribute('color').array as Float32Array;
-    for (let i = 0; i < LINES; i++) {
-      const l = (this.lineLife[i] = Math.max(0, this.lineLife[i] - dt)), b = Math.min(1, l * 16);
-      for (let k = 0; k < 6; k++) lc[i * 6 + k] = this.lineCol[i * 3 + (k % 3)] * b;
-    }
-    this.lines.geometry.getAttribute('color').needsUpdate = true;
-    this.lines.geometry.getAttribute('position').needsUpdate = true;
-
-    const p = this.bits.geometry.getAttribute('position').array as Float32Array;
-    for (let i = 0; i < BITS; i++) {
-      if (this.bitLife[i] <= 0) continue;
-      this.bitLife[i] -= dt;
-      const j = i * 3;
-      if (this.bitLife[i] <= 0) { p[j + 1] = -50; continue; }
-      this.bitVel[j + 1] -= 7 * dt;
-      p[j] += this.bitVel[j] * dt;
-      p[j + 1] = Math.max(0.04, p[j + 1] + this.bitVel[j + 1] * dt);
-      p[j + 2] += this.bitVel[j + 2] * dt;
-    }
-    this.bits.geometry.getAttribute('position').needsUpdate = true;
-    (this.bits.material as THREE.PointsMaterial).size = bitSize;
-
-    this.blastList = this.blastList.filter((b) => (b.t += dt) < 0.4);
-    this.blastList.forEach((b, i) => {
-      const k = b.t / 0.4, s = b.size * (0.3 + 0.7 * Math.sqrt(k)) * (k > 0.7 ? 1 - (k - 0.7) / 0.35 : 1);
-      this.blasts.setMatrixAt(i, this.m.makeScale(s, s * 0.7, s).setPosition(b.x, 0.2, b.z));
-    });
-    this.blasts.count = this.blastList.length;
-    this.blasts.instanceMatrix.needsUpdate = true;
-
+  update(dt: number, near: boolean, eye: { x: number; z: number; span: number }) {
+    this.clock += dt;
+    this.shake *= Math.exp(-dt * 5);
     this.shellList = this.shellList.filter((s) => (s.t += dt) < s.time);
     this.shellList.forEach((s, i) => {
-      const k = s.t / s.time;
-      this.shells.setMatrixAt(i, this.m.makeTranslation(s.x + (s.tx - s.x) * k, 0.8 + Math.sin(k * Math.PI) * 5 - k * 0.6, s.z + (s.tz - s.z) * k));
+      const k = s.t / s.time, x = s.x + (s.tx - s.x) * k, z = s.z + (s.tz - s.z) * k, y = 0.8 + Math.sin(k * Math.PI) * 5 - k * 0.6;
+      this.shells.setMatrixAt(i, this.m.makeTranslation(x, y, z));
+      if (dt > 0) for (let j = 0; j < 3; j++) {
+        const q = Math.max(0, k - (j * dt) / s.time / 3);
+        this.fire.add({ x: s.x + (s.tx - s.x) * q, y: 0.8 + Math.sin(q * Math.PI) * 5 - q * 0.6, z: s.z + (s.tz - s.z) * q, size: 0.13, life: 0.3, r: 2.4, g: 1, b: 0.3 });
+      }
+      this.lights.add(x, z, 2, FIRE, 0.7);
     });
     this.shells.count = this.shellList.length;
     this.shells.instanceMatrix.needsUpdate = true;
 
-    this.drive(dt, showCars);
+    this.smoulder(dt, eye);
+    this.searchlights(eye);
+    this.flashes = this.flashes.filter((f) => (f.t += dt) < f.life || dt === 0);
+    for (const f of this.flashes) this.lights.add(f.x, f.z, f.r, f.c, f.k * (1 - f.t / f.life));
+    this.fire.update(dt);
+    this.smoke.update(dt);
+    this.beams.update(dt);
+    this.stains.update(dt);
+    this.drive(dt, near);
+  }
+
+  /** Chimneys, burning buildings, and spores drifting off the hive. */
+  private smoulder(dt: number, eye: { x: number; z: number; span: number }) {
+    this.puffWait -= dt;
+    const puff = this.puffWait <= 0 && dt > 0, reach = eye.span * 1.1 + 6;
+    if (puff) this.puffWait = 0.11;
+    for (const s of this.sim.structs) {
+      if (!s) continue;
+      const x = s.x + s.size / 2, z = s.z + s.size / 2;
+      if (Math.abs(x - eye.x) > reach || Math.abs(z - eye.z) > reach) continue;
+      const hurt = s.hp / s.max;
+      if (hurt < 0.7 && s.kind !== 'wall' && s.kind !== 'gate') {
+        const heat = 1 - hurt;
+        this.lights.add(x, z, 2.2 + s.size, FIRE, heat * (1.6 + Math.sin(this.clock * 17 + s.id) * 0.4));
+        if (puff) {
+          const w = s.size * 0.35, tall = s.size > 1 ? 1.2 : 0.35 * s.level;
+          this.fire.add({ x: x + rnd(-w, w), y: rnd(0.15, tall + 0.2), z: z + rnd(-w, w), vy: rnd(0.7, 1.5), size: rnd(0.14, 0.3) * (1 + heat), life: rnd(0.35, 0.7), r: 4, g: 1.6, b: 0.4 });
+          if (Math.random() < 0.6) this.smoke.add({ x, y: tall + 0.4, z, vy: rnd(0.8, 1.3), vx: 0.35, vz: 0.15, size: 0.25, grow: 0.9, life: rnd(1.6, 3), r: 0.13, g: 0.12, b: 0.12, a: 0.6 });
+        }
+      } else if (puff && s.power > 0 && eye.span < 60) {
+        if (s.kind === 'coal' && Math.random() < 0.5) for (const [dx, dz] of [[-0.9, -1.05], [-0.3, -1.05]]) this.smoke.add({ x: x + dx, y: 2.75, z: z + dz, vy: 0.75, vx: rnd(0.25, 0.45), vz: 0.15, size: 0.18, grow: 0.95, life: 3.4, r: 0.45, g: 0.43, b: 0.42, a: 0.5 });
+        else if (s.kind === 'work' && Math.random() < 0.09) this.smoke.add({ x, y: 0.75 + s.level * 0.4, z, vy: 0.5, vx: rnd(0.2, 0.4), vz: 0.12, size: 0.1, grow: 0.5, life: 2.6, r: 0.62, g: 0.6, b: 0.58, a: 0.36 });
+      }
+    }
+    if (!puff) return;
+    for (const n of this.sim.nests()) {
+      const x = (n % 3) * 48 + 24, z = Math.floor(n / 3) * 48 + 24;
+      if (Math.abs(x - eye.x) > reach + 14 || Math.abs(z - eye.z) > reach + 14) continue;
+      const a = rnd(0, 6.28), r = rnd(1, 15);
+      this.fire.add({ x: x + Math.cos(a) * r, y: 0.2, z: z + Math.sin(a) * r, vy: rnd(0.3, 0.9), vx: rnd(-0.3, 0.3), vz: rnd(-0.3, 0.3), size: rnd(0.05, 0.1), life: rnd(1.5, 3.5), r: 5, g: 0.9, b: 2.4 });
+    }
+  }
+
+  /** At night every powered gun tower sweeps a beam over the ground ahead of it. */
+  private searchlights(eye: { x: number; z: number; span: number }) {
+    let n = 0;
+    if (env.uNight.value > 0.45 && eye.span < 90)
+      for (const s of this.sim.structs) {
+        if (!s || s.kind !== 'gun' || s.power <= 0 || n >= 120) continue;
+        const a = s.aim + Math.sin(this.clock * 0.6 + s.id * 1.7) * 0.3, far = 6 + Math.sin(this.clock * 0.43 + s.id) * 1.5;
+        const x = s.x + 0.5, z = s.z + 0.5, tx = x + Math.sin(a) * far, tz = z + Math.cos(a) * far, len = Math.hypot(far, 1.6);
+        const e = new THREE.Euler(Math.atan2(1.6, far), a, 0, 'YXZ');
+        this.m.compose(new THREE.Vector3(x + Math.sin(a) * 0.15, 1.62, z + Math.cos(a) * 0.15), new THREE.Quaternion().setFromEuler(e), new THREE.Vector3(1.15, 1.15, len));
+        this.cones.setMatrixAt(n++, this.m);
+        this.lights.add(tx, tz, 1.9, [0.75, 0.88, 1], 1.5 * env.uNight.value);
+      }
+    this.cones.count = n;
+    this.cones.visible = n > 0;
+    this.cones.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -177,6 +251,10 @@ export class Effects {
       const side = sim.road[c.from] === 2 ? (i % 2 ? 0.15 : 0.33) : 0.17; // keep left
       this.m.makeRotationY(Math.atan2(dx, dz)).setPosition(ax + 0.5 + dx * c.k + dz * side, 0.03, az + 0.5 + dz * c.k - dx * side);
       this.cars.setMatrixAt(i, this.m);
+      if (env.uNight.value > 0.3 && i % 2 === 0) {
+        const l = Math.hypot(dx, dz) || 1;
+        this.lights.add(ax + 0.5 + dx * c.k + dz * side + (dx / l) * 0.6, az + 0.5 + dz * c.k - dx * side + (dz / l) * 0.6, 0.8, [1, 0.85, 0.6], 0.8 * env.uNight.value);
+      }
     });
     this.cars.instanceMatrix.needsUpdate = true;
   }

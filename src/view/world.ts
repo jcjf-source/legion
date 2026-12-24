@@ -4,13 +4,23 @@ import type { Plan, Sim } from '../sim/sim';
 import { Buildings } from './buildings';
 import { Rig, smooth } from './camera';
 import { Effects } from './effects';
+import { env } from './env';
 import { Shape } from './geometry';
 import { Ground, type Overlay } from './ground';
+import { Grass } from './grass';
 import { HordeView } from './horde';
+import { LightField } from './lightfield';
+import { Post } from './post';
+import { Sky } from './sky';
 
-const DAY_SKY = new THREE.Color(0xcfe3e4), DUSK_SKY = new THREE.Color(0x8a5a72);
-const DAY_SUN = new THREE.Color(0xfff1d6), DUSK_SUN = new THREE.Color(0xffb98a);
-const DAY_FILL = new THREE.Color(0xdbeaf0), DUSK_FILL = new THREE.Color(0xa9a4e0);
+export type Quality = 'high' | 'medium' | 'low';
+const GRAPHICS = 'legion-graphics';
+interface Tier { ratio: number; samples: number; grass: number; shadow: number }
+const TIERS: Record<Quality, Tier> = {
+  high: { ratio: 2, samples: 4, grass: 1, shadow: 2048 },
+  medium: { ratio: 1.4, samples: 2, grass: 0.5, shadow: 2048 },
+  low: { ratio: 1, samples: 0, grass: 0, shadow: 1024 },
+};
 
 /** Everything that is drawn. It reads the simulation and never changes it. */
 export class World {
@@ -32,21 +42,29 @@ export class World {
   private routeAge = 99;
   private overlayAge = 99;
   private massAge = 0;
-  private dusk = 0;
+  private sky = new Sky();
+  private post = new Post();
+  private lights = new LightField();
+  private grass!: Grass;
   private time = 0;
   overlay: Overlay = 'none';
   picked = -1;
+  quality: Quality = 'high';
+  /** Steps down by itself on slow devices until the player picks a setting. */
+  auto = true;
   private slowFrames = 0;
-  private ratio: number;
+  private stats: Record<string, unknown> = {};
 
   constructor(private canvas: HTMLCanvasElement, private sim: Sim) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.ratio = Math.min(2, window.devicePixelRatio || 1);
+    this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' });
+    this.renderer.info.autoReset = false;
+    this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
-    this.scene.background = DAY_SKY.clone();
-    this.scene.fog = new THREE.Fog(DAY_SKY.clone(), 100, 400);
+    this.scene.background = env.uFogCol.value;
+    this.scene.fog = new THREE.Fog(0xffffff, 100, 400);
+    this.scene.fog.color = env.uFogCol.value;
 
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(2048, 2048);
@@ -59,7 +77,7 @@ export class World {
       uniforms: { uTime: { value: 0 }, uAlpha: { value: 0 } },
       vertexShader: 'attribute float along; varying float vA; void main(){ vA = along; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
       fragmentShader: `uniform float uTime, uAlpha; varying float vA;
-        void main(){ float d = fract(vA * 0.4 - uTime * 0.7); if (d > 0.55) discard; gl_FragColor = vec4(0.79, 0.09, 0.27, uAlpha);
+        void main(){ float d = fract(vA * 0.4 - uTime * 0.7); if (d > 0.55) discard; gl_FragColor = vec4(1.6, 0.06, 0.22, uAlpha);
         #include <colorspace_fragment>
         }`,
     });
@@ -75,6 +93,8 @@ export class World {
     this.ring.visible = false;
 
     this.scene.add(this.content, this.route, this.ghost, this.ring);
+    this.recallQuality();
+    this.sun.shadow.mapSize.setScalar(TIERS[this.quality].shadow);
     this.setSim(sim);
     this.resize();
   }
@@ -89,20 +109,54 @@ export class World {
     this.content.clear();
     this.sim = sim;
     this.ground = new Ground(sim);
-    this.buildings = new Buildings(sim);
+    this.buildings = new Buildings(sim, this.lights);
     this.horde = new HordeView(sim);
-    this.effects = new Effects(sim, this.buildings.carGeometry());
-    this.content.add(this.ground.group, this.buildings.group, this.buildings.scenery, this.horde.mesh, this.effects.group);
+    this.effects = new Effects(sim, this.buildings.carGeometry(), this.lights);
+    this.grass = new Grass(this.ground.free, 9000);
+    this.content.add(this.ground.group, this.buildings.group, this.buildings.scenery, this.horde.shadow, this.horde.mesh, this.grass.mesh, this.effects.group);
     this.seen = -1;
   }
 
   showOverlayNow() { this.overlayAge = 99; }
 
   resize() {
-    const w = this.canvas.clientWidth || 1, h = this.canvas.clientHeight || 1;
-    this.renderer.setPixelRatio(this.ratio);
+    const w = this.canvas.clientWidth || 1, h = this.canvas.clientHeight || 1, tier = TIERS[this.quality];
+    this.renderer.setPixelRatio(Math.min(tier.ratio, window.devicePixelRatio || 1));
     this.renderer.setSize(w, h, false);
+    const px = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.post.resize(px.x, px.y, tier.samples);
     this.rig.resize(w, h);
+  }
+
+  setQuality(q: Quality) {
+    if (q === this.quality) return;
+    this.quality = q;
+    this.sun.shadow.mapSize.setScalar(TIERS[q].shadow);
+    this.sun.shadow.map?.dispose();
+    this.sun.shadow.map = null;
+    this.slowFrames = 0;
+    this.resize();
+    this.keepQuality();
+  }
+
+  /** What the player picked in the menu. `auto` starts high and steps down only if frames run slow. */
+  chooseQuality(q: Quality | 'auto') {
+    this.auto = q === 'auto';
+    this.setQuality(q === 'auto' ? 'high' : q);
+    this.keepQuality();
+  }
+
+  private keepQuality() {
+    try { localStorage.setItem(GRAPHICS, `${this.auto ? 'auto' : 'fixed'} ${this.quality}`); } catch { /* It just asks the device again next time. */ }
+  }
+
+  private recallQuality() {
+    try {
+      const [how, q] = (localStorage.getItem(GRAPHICS) ?? '').split(' ');
+      if (!(q in TIERS)) return;
+      this.auto = how === 'auto';
+      this.quality = q as Quality;
+    } catch { /* Storage is off, so start at the top. */ }
   }
 
   /** Shows what a drag would build: good tiles in white, blocked ones in red. */
@@ -155,20 +209,14 @@ export class World {
     rig.update(dt);
     const mix = rig.sectorMix, span = rig.span;
 
-    this.dusk += ((sim.attacking ? 1 : 0) - this.dusk) * Math.min(1, dt * 0.8);
-    const d = this.dusk;
-    this.sun.color.copy(DAY_SUN).lerp(DUSK_SUN, d);
-    this.sun.intensity = 2.7 - d * 1.0;
-    this.fill.color.copy(DAY_FILL).lerp(DUSK_FILL, d);
-    this.fill.intensity = 1.55 + d * 0.25;
-    (this.scene.background as THREE.Color).copy(DAY_SKY).lerp(DUSK_SKY, d);
+    env.uTime.value += dt;
+    const turned = this.sky.update(sim, dt, this.sun, this.fill);
     const fog = this.scene.fog as THREE.Fog;
-    fog.color.copy(this.scene.background as THREE.Color);
-    fog.near = rig.dist * (1.25 + mix * 2);
-    fog.far = rig.dist * (3.4 + mix * 4);
-    this.buildings.dusk.value = d * 1.1;
+    fog.near = env.uFogNear.value = rig.dist * (1.15 + mix * 2.5);
+    fog.far = env.uFogFar.value = rig.dist * (3.1 + mix * 5);
+    const eye = { x: rig.x, z: rig.z, span };
 
-    let shadows = rig.moved;
+    let shadows = rig.moved || turned;
     if (this.seen !== sim.version) {
       this.seen = sim.version;
       this.ground.refresh();
@@ -181,14 +229,12 @@ export class World {
     }
     rig.moved = false;
 
-    // Zooming out sinks the buildings into the sector map, where the drape takes over.
-    const flat = mix > 0.98;
-    this.buildings.group.visible = !flat;
-    this.buildings.group.scale.y = Math.max(0.02, 1 - mix);
-    this.buildings.animate(this.time, !flat);
+    this.buildings.animate(this.time, span < 120);
+    this.buildings.setFar(span > 62 || this.quality === 'low');
 
     const u = this.ground.uniforms;
-    u.uSector.value = mix;
+    // The map colours are a tint, so the real city and its lights stay visible underneath.
+    u.uSector.value = mix * 0.62;
     u.uLines.value = smooth(40, 80, span) * 0.75;
     u.uLine.value = 0.12 + span * 0.0032;
     u.uTime.value = this.time;
@@ -202,14 +248,13 @@ export class World {
 
     // Creatures grow a little with distance so the front line stays readable at district zoom.
     const h = this.horde.uniforms;
-    h.uTime.value += game;
-    h.uSunColor.value.copy(this.sun.color).multiplyScalar(this.sun.intensity / Math.PI);
-    h.uSky.value.copy(this.fill.color).multiplyScalar(this.fill.intensity / Math.PI + 0.12);
-    h.uSun.value.copy(this.sunDir);
+    h.uWalk.value += game;
+    this.horde.setFar(span > 38 || this.quality === 'low');
     this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99);
 
-    this.effects.play(sim.events, span < 80);
-    this.effects.update(game, span < 75, 0.11 + span * 0.0022);
+    this.effects.play(sim.events, span < 60, eye);
+    this.effects.update(game, span < 75, eye);
+    this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), TIERS[this.quality].grass);
 
     this.routeAge += dt;
     if (this.routeAge > 1.5) { this.routeAge = 0; this.drawRoute(); }
@@ -218,36 +263,47 @@ export class World {
     ra.value += ((showRoute ? 0.45 + 0.4 * smooth(25, 90, span) : 0) - ra.value) * Math.min(1, dt * 5);
     this.route.visible = ra.value > 0.02;
 
-    const reach = Math.min(80, span * 1.15 + 6);
-    this.sun.shadow.intensity = 1 - smooth(60, 85, span);
-    if (shadows && span < 85) {
+    const reach = Math.min(96, span * 1.15 + 6);
+    this.sun.shadow.intensity = 1 - smooth(110, 140, span);
+    if (shadows && span < 140) {
       const c = this.sun.shadow.camera;
       c.left = c.bottom = -reach; c.right = c.top = reach;
-      c.near = 1; c.far = 200;
+      c.near = 1; c.far = 260;
       c.updateProjectionMatrix();
       // Snap to whole shadow texels, or edges shimmer while panning.
-      const step = (reach * 2) / 2048 * 4;
+      const step = ((reach * 2) / TIERS[this.quality].shadow) * 4;
       const tx = Math.round(rig.x / step) * step, tz = Math.round(rig.z / step) * step;
       this.sun.target.position.set(tx, 0, tz);
-      this.sun.position.set(tx, 0, tz).addScaledVector(this.sunDir, 90);
+      this.sun.position.set(tx, 0, tz).addScaledVector(env.uSunDir.value, 110);
       this.renderer.shadowMap.needsUpdate = true;
     }
-    this.renderer.render(this.scene, rig.cam);
+    this.lights.render(this.renderer);
+
+    const jolt = this.still ? 0 : this.effects.shake * rig.dist * 0.006;
+    if (jolt > 0.0005) {
+      rig.cam.position.x += (Math.random() - 0.5) * jolt;
+      rig.cam.position.y += (Math.random() - 0.5) * jolt;
+      rig.cam.updateMatrixWorld();
+    }
+    this.renderer.info.reset();
+    this.stats = this.post.render(this.renderer, this.scene, rig.cam, {
+      exposure: this.sky.exposure, lift: this.sky.lift,
+      focus: this.quality === 'low' ? 0 : 0.85 * (1 - smooth(70, 105, span)), glow: 0.34 + env.uNight.value * 0.2,
+    });
     this.adapt(dt);
   }
-  private sunDir = new THREE.Vector3(0.55, 0.75, 0.35).normalize();
+  /** Respect people who have asked their device for less movement. */
+  private still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
-  /** Drops resolution a step when a device clearly cannot keep up. */
+  /** Drops a graphics level when a device clearly cannot keep up. */
   private adapt(dt: number) {
-    this.slowFrames = Math.max(0, this.slowFrames + (dt > 0.03 && dt < 0.25 ? 1 : -1));
-    if (this.slowFrames > 90 && this.ratio > 1) {
-      this.ratio = Math.max(1, this.ratio - 0.35);
-      this.slowFrames = 0;
-      this.resize();
-    }
+    this.slowFrames = Math.max(0, this.slowFrames + (dt > 0.034 ? 1 : -1));
+    if (!this.auto || this.slowFrames < 100) return;
+    this.slowFrames = 0;
+    if (this.quality !== 'low') this.setQuality(this.quality === 'high' ? 'medium' : 'low');
   }
 
-  get drawInfo() { return { ...this.renderer.info.render, ratio: this.ratio }; }
+  get drawInfo() { return { ...this.stats, quality: this.quality }; }
 
   sectorLabels(): { s: number; name: string; x: number; y: number }[] {
     return SECTOR_DEFS.map((d, s) => {
