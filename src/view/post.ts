@@ -68,6 +68,12 @@ export class Post {
         if (uv.x < 0.0 || uv.x > 1.0 || uv.y > 1.0 || uv.y < 0.0) break;
         float gap = -p.z - far(uv);
         if (gap > 0.0 && gap < 0.12 + t * 0.5) {
+          // Close in on where the ray really met it, or the uneven steps show as a woven pattern.
+          float near = t / 1.48, past = t;
+          for (int k = 0; k < 4; k++) {
+            float at = (near + past) * 0.5; vec3 q = o + r * at; vec2 b = q.xy / (-q.z * uTan) * 0.5 + 0.5;
+            if (-q.z > far(b)) { past = at; uv = b; } else near = at;
+          }
           vec2 rim = smoothstep(vec2(0.0), vec2(0.08), uv) * smoothstep(vec2(0.0), vec2(0.08), 1.0 - uv);
           c = mix(c, min(texture2D(img, uv).rgb, vec3(5.0)), rim.x * rim.y);
           break;

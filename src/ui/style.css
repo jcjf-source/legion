@@ -20,10 +20,10 @@ b, h2, strong { font-weight: 700; }
 .stats { display: grid; grid-template-columns: 1.15fr 1fr 1fr; }
 .stats > div { padding: 7px 12px 6px; }
 .stats > div + div { border-left: 1px solid var(--line); }
-.stats b { display: block; font-size: 20px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.stats b { display: block; white-space: nowrap; font-size: 20px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .stats span { font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.stats .bad, .stats .bad + span { color: var(--hive); }
-#siege { position: relative; display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; align-items: center; padding: 4px 12px; background: var(--soft); text-align: left; font-size: 15px; }
+.stats .bad { color: var(--hive); }
+#siege { position: relative; display: flex; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; align-items: center; padding: 4px 12px; background: var(--soft); text-align: left; font-size: 15px; }
 #siege i { position: absolute; left: 0; bottom: 0; height: 4px; background: var(--hive); width: 0; }
 #siege b { white-space: nowrap; }
 #siege span { flex: 1; color: var(--dim); text-align: right; }
@@ -31,13 +31,13 @@ b, h2, strong { font-weight: 700; }
 #siege.on span { color: #ffe3ee; }
 #siege.on i { background: #ffd1e0; }
 
-#side { position: fixed; right: 8px; top: calc(118px + var(--safe-t)); display: grid; gap: 8px; }
+#side { position: fixed; right: 8px; top: calc(122px + var(--safe-t)); display: grid; gap: 8px; }
 .stack { background: var(--paper); border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px #1d2a2c33; }
 .stack button { display: grid; place-items: center; width: 46px; height: 46px; }
 .stack button + button { border-top: 1px solid var(--line); }
 .stack .on { background: var(--ink); color: #fff; }
 
-#messages { position: fixed; left: 8px; top: calc(112px + var(--safe-t)); right: 64px; max-width: 380px; display: grid; gap: 6px; justify-items: start; pointer-events: none; }
+#messages { position: fixed; left: 8px; top: calc(116px + var(--safe-t)); right: 64px; max-width: 380px; display: grid; gap: 6px; justify-items: start; pointer-events: none; }
 #messages p { margin: 0; padding: 7px 12px; border-radius: 9px; background: var(--ink); color: #fff; font-size: 15px; animation: in .2s; }
 #messages .bad { background: var(--hive); }
 #messages .good { background: var(--city); }
@@ -49,7 +49,7 @@ b, h2, strong { font-weight: 700; }
 .row > * { pointer-events: auto; }
 #advice { text-align: left; min-height: 44px; margin: 0; flex: 1; background: var(--paper); border-radius: 12px; padding: 8px 12px; font-size: 15px; box-shadow: 0 2px 10px #1d2a2c33; }
 #speed { display: flex; flex: none; margin-left: auto; }
-#speed button { width: 42px; height: 44px; border: 0; }
+#speed button { width: 44px; height: 44px; border: 0; }
 #speed button + button { border-left: 1px solid var(--line); }
 #speed button { font-weight: 600; font-size: 17px; }
 .panel { background: var(--paper); border-radius: 12px; box-shadow: 0 2px 10px #1d2a2c33; }
@@ -59,6 +59,9 @@ b, h2, strong { font-weight: 700; }
 #tray { padding: 10px; display: grid; gap: 8px; }
 .cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
 .cards button { display: grid; justify-items: center; align-content: start; gap: 2px; padding: 8px 4px; border-radius: 9px; background: var(--soft); font-size: 15px; line-height: 1.15; min-height: 78px; }
+/* Locked tools stay readable, because they say when they open. */
+.cards button:disabled { opacity: 1; color: var(--dim); background: #f6f7f4; }
+.cards button:disabled svg { opacity: .45; }
 .cards.many button { font-size: 14px; }
 .cards button small { font-size: 14px; color: var(--dim); }
 .cards .on { background: var(--city); color: #fff; }
@@ -79,7 +82,7 @@ b, h2, strong { font-weight: 700; }
 .info p, .sheet p { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-#modal { position: fixed; inset: 0; display: flex; padding: 16px; background: #1d2a2c80; overflow: auto; }
+#modal { z-index: 10; position: fixed; inset: 0; display: flex; padding: 16px; background: #1d2a2c80; overflow: auto; }
 .sheet { margin: auto; background: var(--paper); border-radius: 14px; padding: 18px; width: 100%; max-width: 440px; display: grid; gap: 12px; }
 .sheet ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 .sheet .big { font-size: 34px; font-weight: 700; line-height: 1; color: var(--hive); }
@@ -88,11 +91,10 @@ b, h2, strong { font-weight: 700; }
 #siege svg { flex: none; width: 18px; height: 18px; margin-left: -4px; }
 #city { position: relative; }
 #city i { position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--hive); }
-#alarm { position: fixed; z-index: 2; left: 8px; top: calc(112px + var(--safe-t)); min-height: 44px; padding: 6px 16px; border-radius: 10px; background: var(--hive); color: #fff; font-weight: 700; box-shadow: 0 2px 12px #1d2a2c66; }
-#alarm:not([hidden]) ~ #messages { top: calc(162px + var(--safe-t)); }
+#alarm { position: fixed; z-index: 2; left: 8px; top: calc(116px + var(--safe-t)); min-height: 44px; padding: 6px 16px; border-radius: 10px; background: var(--hive); color: #fff; font-weight: 700; box-shadow: 0 2px 12px #1d2a2c66; }
+#alarm:not([hidden]) ~ #messages { top: calc(166px + var(--safe-t)); }
 #horde { position: fixed; z-index: 1; left: 0; top: 0; width: 48px; height: 48px; display: grid; place-items: center; border-radius: 50%; background: var(--hive); color: #fff; box-shadow: 0 2px 12px #1d2a2c66; }
 .sheet .loss b { color: var(--hive); }
-.link { min-height: 44px; color: var(--city); font-weight: 600; text-decoration: underline; }
 .pick.two { grid-template-columns: 1fr 1fr; }
 .menu { display: grid; gap: 8px; }
 .pick { display: grid; grid-template-columns: repeat(4, 1fr); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -114,17 +116,17 @@ b, h2, strong { font-weight: 700; }
 .trait b { text-align: right; font-variant-numeric: tabular-nums; }
 
 #labels div { position: fixed; left: 0; top: 0; text-align: center; pointer-events: none; font-weight: 700; font-size: 16px; line-height: 1.1; color: #fff; text-shadow: 0 1px 3px #1d2a2ccc, 0 0 8px #1d2a2c99; }
-#labels small { display: block; font-size: 13px; font-weight: 600; }
+#labels small { display: block; font-size: 14px; font-weight: 600; }
 
 @media (max-height: 520px) {
   #side { top: 8px; grid-auto-flow: column; }
-  #messages { top: 112px; }
+  #messages { top: 116px; }
   /* Lying on its side, the screen has room for the town only if the trays keep to the left. */
   #bottom { right: auto; width: min(440px, 56vw); justify-items: start; }
   #tray { padding: 6px; gap: 4px; }
   .cards button { min-height: 0; padding: 4px 2px; }
   .cards button svg { display: none; }
-  #tools button { min-height: 46px; padding: 4px 0; font-size: 13px; }
+  #tools button { min-height: 46px; padding: 4px 0; font-size: 14px; }
   #tools svg { width: 20px; height: 20px; }
   .hint p { font-size: 14px; line-height: 1.2; }
   #modal { padding: 8px; }

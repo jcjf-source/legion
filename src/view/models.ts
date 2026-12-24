@@ -120,13 +120,12 @@ function store(n: number): Shape {
 
 function skyscraper(n: number): Shape {
   const s = new Shape(), r = (k: number) => hash01(n * 71 + k + 2100);
-  const glass = pick([0x2f6f7c, 0x34506e, 0x5a7f83, 0x7a6a58, 0x28434d], n * 23 + 11), sign = SIGNS[(n + 1) % 5];
+  const glass = pick([0x2f6f7c, 0x34506e, 0x5a7f83, 0x34506e, 0x28434d], n * 23 + 11), sign = SIGNS[(n + 1) % 5];
   const floors = 15 + Math.floor(r(1) * 9), step = 0.235, top = 0.45 + floors * step;
   s.box(0, 0, 0, 0.92, 0.42, 0.92, 0xcfc8b8, C.stone).windows(0, 0.08, 0, 0.92, 0.92, 4, 1, 0.3, 0.19, 1.4);
   if (n % 5 < 2) {
     // Round tower
-    s.prism(0, 0.42, 0, 0.37, 0.34, top - 0.42, 12, glass, C.steelDark);
-    for (let f = 0; f < floors; f++) s.prism(0, 0.5 + f * step, 0, 0.375 - f * 0.0012, 0.375 - f * 0.0012, 0.1, 12, 0x25404e, 0x25404e, 0.3 + hash01(f * 7 + n) * 0.7);
+    s.drum(0, 0.42, 0, 0.37, 0.34, top - 0.42, 14, glass, 3);
     s.prism(0, top, 0, 0.3, 0.05, 0.4, 12, C.steel);
   } else {
     const split = Math.floor(floors * (0.55 + r(2) * 0.2)), low = split * step;
@@ -166,6 +165,193 @@ function works(n: number, level: number): Shape {
   return s.box(-0.06, 0, 0.435, 0.22, 0.24, 0.02, 0x3a4348).box(-0.06, 0.28, 0.45, 0.06, 0.04, 0.04, 0xffa040, 0xffa040, NEON);
 }
 
+/** Grown-up blocks of homes, each with its own outline. */
+function landmarkHome(n: number): Shape {
+  const s = new Shape(), WHITE = 0xe9e4d8, ROOF = 0x5d5a55, LAWN = 0x5a8c3c;
+  const garden = (x: number, y: number, z: number, w: number, d: number, seed: number) => {
+    s.box(x, y, z, w, 0.03, d, 0x4b7531);
+    for (let k = 0; k < 3; k++) s.blob(x + (hash01(seed + k) - 0.5) * w * 0.8, y + 0.07, z + (hash01(seed + k + 9) - 0.5) * d * 0.8, 0.055 + hash01(seed + k * 3) * 0.03, 0.9, k % 2 ? LAWN : 0x6d9a45, seed + k, 0);
+  };
+  s.box(0, 0, 0, 0.94, 0.06, 0.94, 0x6d6a64, 0xa8a090);
+  if (n === 0) {
+    // Hanging gardens: terraces stepping back in a spiral
+    const at = [[0, 0, 0.88, 0.88, 1.2], [-0.07, -0.07, 0.72, 0.72, 1.3], [0.05, -0.11, 0.54, 0.56, 1.35], [0.07, -0.02, 0.4, 0.38, 1.1]];
+    let y = 0.06;
+    at.forEach(([x, z, w, d, h], k) => {
+      s.facade(x, y, z, w, h, d, WHITE, 0xa8a090, 3).box(x, y + h, z, w + 0.05, 0.045, d + 0.05, 0xc58a66, 0xa8a090);
+      y += h + 0.045;
+      if (k < 3) for (const a of [0.8, 2.4, 3.9, 5.5]) garden(x + Math.sin(a) * w * 0.44, y - 0.01, z + Math.cos(a) * d * 0.44, 0.14, 0.14, k * 40 + a * 10);
+    });
+    garden(0.07, y - 0.01, -0.02, 0.3, 0.28, 77);
+    s.prism(0.07, y, -0.02, 0.015, 0.008, 0.5, 4, C.steel).box(0.07, y + 0.5, -0.02, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
+  } else if (n === 1) {
+    // Twins holding hands
+    s.box(0, 0.06, 0, 0.9, 0.3, 0.8, 0x6d7f88, 0x4b7531).box(0, 0.12, 0.402, 0.7, 0.17, 0.01, 0x25404e, 0x25404e, 1.2);
+    for (const a of [-1, 1]) {
+      const h = a < 0 ? 5.5 : 4.7, x = a * 0.24, z = a * 0.1;
+      s.facade(x, 0.36, z, 0.34, h, 0.5, 0xc9704c, ROOF, 1).box(x, 0.36 + h, z, 0.38, 0.07, 0.54, WHITE, ROOF).box(x, 0.43 + h, z, 0.2, 0.16, 0.26, WHITE, ROOF);
+      for (const q of [-0.25, 0.25]) s.box(x + a * 0.175, 0.36, z + q, 0.04, h + 0.12, 0.04, WHITE);
+      s.box(x, 0.6 + h, z, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
+    }
+    for (const y of [2.1, 3.9]) s.box(0, y, 0, 0.18, 0.2, 0.24, C.steelDark).box(0, y + 0.05, 0, 0.17, 0.1, 0.25, 0xffc46b, 0x555555, NEON);
+  } else if (n === 2) {
+    // A round tower ringed with balconies
+    s.prism(0, 0.06, 0, 0.45, 0.45, 0.42, 14, WHITE, 0x4b7531).prism(0, 0.2, 0, 0.455, 0.455, 0.16, 14, 0x25404e, 0x25404e, 0.9);
+    s.drum(0, 0.48, 0, 0.34, 0.34, 5.1, 14, 0xd8c5a2, 3);
+    for (let k = 0; k < 10; k++) s.prism(0, 0.78 + k * 0.5, 0, 0.4, 0.4, 0.05, 14, WHITE, k === 9 ? ROOF : WHITE);
+    s.prism(0, 5.58, 0, 0.36, 0.36, 0.1, 14, WHITE, ROOF).prism(0, 5.68, 0, 0.24, 0.24, 0.26, 12, 0xffd79a, C.steelDark, -0.8).prism(0, 5.94, 0, 0.27, 0.2, 0.07, 12, C.teal);
+    s.prism(0, 6, 0, 0.018, 0.008, 0.6, 4, C.steel).box(0, 6.6, 0, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
+  } else if (n === 3) {
+    // Brick and brass, with a crown that glows
+    const tiers = [[0.86, 1.1], [0.68, 1.9], [0.5, 1.5], [0.36, 0.6]];
+    let y = 0.06;
+    for (const [w, h] of tiers) {
+      s.facade(0, y, 0, w, h, w, 0xb35a45, ROOF, 1);
+      for (const a of [-1, 1]) for (const b of [-1, 1]) s.box((a * w) / 2, y, (b * w) / 2, 0.07, h + 0.12, 0.07, 0xd8c5a2).box(a * w * 0.17, y, (b * w) / 2, 0.035, h + 0.07, 0.03, 0xd8c5a2).box((a * w) / 2, y, b * w * 0.17, 0.03, h + 0.07, 0.035, 0xd8c5a2);
+      y += h;
+    }
+    s.prism(0, y, 0, 0.23, 0.17, 0.26, 8, 0xffc46b, 0xffc46b, -0.9).prism(0, y + 0.26, 0, 0.21, 0, 0.75, 8, C.teal).prism(0, y + 0.9, 0, 0.018, 0.006, 0.7, 4, C.mustard);
+  } else {
+    // Shifted boxes, each with a roof garden where the next one leaves room
+    const skins = [0xe9e4d8, 0x9fb0b5, 0xe0ab3c, 0xe9e4d8, 0x6d7f88], off = [[0.06, 0.05], [-0.09, 0.03], [0.08, -0.08], [-0.05, 0.07], [0.04, -0.03]];
+    s.box(0, 0.06, 0, 0.5, 5.4, 0.5, 0x55595a, ROOF);
+    skins.forEach((c, k) => {
+      const [x, z] = off[k], w = 0.74 - k * 0.055, y = 0.2 + k * 1.06;
+      s.facade(x, y, z, w, 0.96, w * 0.94, c, 0xa8a090, k % 2 ? 1 : 3).box(x, y - 0.04, z, w - 0.02, 0.04, w * 0.9, 0x55595a);
+      garden(x + Math.sign(x) * w * 0.3, y + 0.96, z + Math.sign(z) * w * 0.3, 0.2, 0.2, k * 31 + 5);
+    });
+    s.box(0, 5.46, 0, 0.24, 0.16, 0.24, C.steel, C.steelDark).box(0.08, 5.62, 0, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
+  }
+  return s;
+}
+
+/** The tallest things in the city. Each shop tower carries its light a different way. */
+function landmarkShop(n: number): Shape {
+  const s = new Shape(), sign = SIGNS[n % 5], DARK = 0x28434d;
+  s.box(0, 0, 0, 0.94, 0.36, 0.94, 0xcfc8b8, 0x5d5a55).box(0, 0.07, 0.472, 0.8, 0.2, 0.01, 0x25404e, 0x25404e, 1.4).box(0, 0.07, -0.472, 0.8, 0.2, 0.01, 0x25404e, 0x25404e, 1.4)
+    .box(0.472, 0.07, 0, 0.01, 0.2, 0.8, 0x25404e, 0x25404e, 1.4).box(-0.472, 0.07, 0, 0.01, 0.2, 0.8, 0x25404e, 0x25404e, 1.4).box(0, 0.33, 0, 0.965, 0.045, 0.965, sign, 0x5d5a55, NEON);
+  s.quad([-0.47, 0.361, 0.47], [0.47, 0.361, 0.47], [0.47, 0.361, -0.47], [-0.47, 0.361, -0.47], 0x5d5a55);
+  const mast = (x: number, y: number, z: number, h: number) => s.prism(x, y, z, 0.024, 0.006, h, 4, C.steel).box(x, y + h, z, 0.055, 0.055, 0.055, 0xff3b30, 0xff3b30, NEON);
+  if (n === 0) {
+    // A shard: two leaning blades of glass with light between them
+    s.turned(Math.PI / 4, () => { s.drum(0, 0.36, 0, 0.56, 0.1, 7.6, 4, 0x5a7f83, 2); for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2, x = Math.sin(a), z = Math.cos(a); s.quad([x * 0.57 - z * 0.012, 0.4, z * 0.57 + x * 0.012], [x * 0.57 + z * 0.012, 0.4, z * 0.57 - x * 0.012], [x * 0.105 + z * 0.012, 8, z * 0.105 - x * 0.012], [x * 0.105 - z * 0.012, 8, z * 0.105 + x * 0.012], sign, NEON); } });
+    mast(0, 7.9, 0, 0.8);
+  } else if (n === 1) {
+    // A turning tower
+    const parts = 11;
+    for (let k = 0; k < parts; k++) {
+      const w = 0.62 - k * 0.012, y = 0.36 + k * 0.58;
+      s.turned(k * 0.143, () => s.facade(0, y, 0, w, 0.55, w, 0x34506e, 0x34506e, 2)).turned(k * 0.143, () => s.box(0, y + 0.55, 0, w + 0.02, 0.03, w + 0.02, 0xd8d4c8, 0x5d5a55));
+    }
+    const y = 0.36 + parts * 0.58;
+    s.turned(parts * 0.143, () => s.box(0, y, 0, 0.42, 0.22, 0.42, sign, C.steelDark, NEON));
+    mast(0, y + 0.2, 0, 1);
+  } else if (n === 2) {
+    // A round tower wearing rings of light
+    s.drum(0, 0.36, 0, 0.36, 0.4, 3.2, 16, 0x2f6f7c, 3).drum(0, 3.56, 0, 0.4, 0.26, 2.9, 16, 0x2f6f7c, 2);
+    for (const [y, r] of [[1.6, 0.39], [3.5, 0.415], [5.1, 0.34]]) s.prism(0, y, 0, r, r, 0.07, 16, sign, sign, NEON);
+    s.prism(0, 6.46, 0, 0.27, 0.3, 0.1, 16, C.steel, C.steelDark).prism(0, 6.56, 0, 0.18, 0.02, 0.5, 12, C.steel);
+    mast(0, 7, 0, 1);
+  } else if (n === 3) {
+    // The grand old tower: setbacks, ribs and a lit lantern
+    let y = 0.36;
+    for (const [w, h] of [[0.8, 0.9], [0.64, 3.1], [0.48, 1.2], [0.34, 0.6]]) {
+      s.facade(0, y, 0, w, h, w, 0xcfc8b8, 0x5d5a55, 1);
+      for (const a of [-1, 1]) for (const b of [-1, 1]) s.box(a * w * 0.25, y, (b * w) / 2, 0.05, h + 0.09, 0.035, 0xe9e4d8).box((a * w) / 2, y, b * w * 0.25, 0.035, h + 0.09, 0.05, 0xe9e4d8);
+      y += h;
+    }
+    s.box(0, y, 0, 0.24, 0.5, 0.24, sign, C.steel, -0.7).prism(0, y + 0.5, 0, 0.2, 0.05, 0.4, 8, C.steel);
+    mast(0, y + 0.85, 0, 1.2);
+  } else {
+    // Two slabs with slanted tops, leaning on a spine of light
+    for (const a of [-1, 1]) {
+      const x0 = a < 0 ? -0.4 : 0.05, x1 = x0 + 0.35, h = a < 0 ? 5.6 : 6.9, z0 = -0.3 + a * 0.05, z1 = 0.3 + a * 0.05, lo = h, hi = h + 0.7, l = a < 0 ? lo : hi, r = a < 0 ? hi : lo;
+      s.made('facade', () => s.quad([x0, 0.36, z1], [x1, 0.36, z1], [x1, r, z1], [x0, l, z1], DARK, 2).quad([x1, 0.36, z0], [x0, 0.36, z0], [x0, l, z0], [x1, r, z0], DARK, 2)
+        .quad([x1, 0.36, z1], [x1, 0.36, z0], [x1, r, z0], [x1, r, z1], DARK, 2).quad([x0, 0.36, z0], [x0, 0.36, z1], [x0, l, z1], [x0, l, z0], DARK, 2));
+      s.quad([x0, l, z1], [x1, r, z1], [x1, r, z0], [x0, l, z0], C.steel);
+    }
+    s.box(0, 0.36, 0, 0.1, 6.2, 0.4, sign, sign, -0.8);
+    mast(0.1, 7.4, 0, 0.7);
+  }
+  return s;
+}
+
+/** Heavy industry with a landmark of its own. */
+function landmarkWork(n: number): Shape {
+  const s = new Shape(), HOT = 0xffa040;
+  s.box(0, 0, 0, 0.96, 0.05, 0.96, 0x837d72);
+  const band = (x: number, z: number, h: number, r: number) => { stack(s, x, z, h, r); return s.prism(x, h * 0.5, z, r * 0.9, r * 0.88, 0.05, 8, 0xe9e2d2).box(x, h, z, 0.05, 0.04, 0.05, 0xff3b30, 0xff3b30, NEON); };
+  const hall = (x: number, z: number, w: number, h: number, d: number, c: number) => s.facade(x, 0.05, z, w, h, d, c, C.steelDark, 3).box(x, h + 0.05, z, w + 0.04, 0.05, d + 0.04, C.steelDark, C.steel).box(x, 0.07, z + d / 2, w * 0.5, 0.24, 0.02, HOT, HOT, -0.55);
+  if (n === 0) {
+    // Cooling tower
+    const rings = [[0.36, 0], [0.29, 0.8], [0.235, 1.7], [0.225, 2.2], [0.25, 2.8]];
+    for (let k = 0; k < 4; k++) s.prism(-0.1, 0.05 + rings[k][1], -0.1, rings[k][0], rings[k + 1][0], rings[k + 1][1] - rings[k][1], 16, k % 2 ? 0xcfc8b8 : 0xe9e4d8, C.coal);
+    s.prism(-0.1, 2.72, -0.1, 0.258, 0.262, 0.1, 16, 0xc23b27, C.coal);
+    hall(0.12, 0.28, 0.66, 0.62, 0.32, 0x6d7f88);
+    band(0.36, -0.12, 3.3, 0.075);
+    s.box(0.2, 0.5, 0, 0.07, 0.07, 0.5, C.steel);
+  } else if (n === 1) {
+    // Blast furnace: a fat throat, hoops, and a pipe swooping down from the top
+    s.prism(-0.08, 0.05, -0.05, 0.3, 0.3, 0.35, 10, 0x6f6a62).prism(-0.08, 0.4, -0.05, 0.26, 0.3, 0.7, 10, 0x9a5a45).prism(-0.08, 1.1, -0.05, 0.3, 0.17, 1.2, 10, 0x9a5a45).prism(-0.08, 2.3, -0.05, 0.17, 0.2, 0.35, 10, C.steelDark, C.coal);
+    for (const [y, r] of [[0.42, 0.29], [1.05, 0.315], [1.7, 0.25]]) s.prism(-0.08, y, -0.05, r, r, 0.06, 10, C.steelDark);
+    s.prism(-0.08, 0.2, -0.05, 0.31, 0.31, 0.1, 10, HOT, HOT, -1.2).prism(-0.08, 2.65, -0.05, 0.13, 0.06, 0.1, 8, HOT, HOT, NEON);
+    s.box(0.17, 2.35, -0.05, 0.4, 0.09, 0.09, C.steel).prism(0.36, 0.05, -0.05, 0.09, 0.07, 2.4, 8, C.steel).box(0.36, 1.2, -0.05, 0.2, 0.05, 0.2, C.steelDark);
+    band(0.3, -0.36, 3.5, 0.08); band(-0.36, -0.38, 3.0, 0.08);
+    hall(0.05, 0.32, 0.78, 0.5, 0.26, 0x9a5f49);
+  } else if (n === 2) {
+    // Silos under a headhouse, with a lit conveyor
+    for (const x of [-0.27, 0.02, 0.31]) for (const z of [-0.28, 0.0]) s.prism(x, 0.05, z, 0.145, 0.145, 2.1, 10, 0xe9e4d8, 0xa39a86);
+    s.facade(0.02, 2.15, -0.14, 0.8, 0.42, 0.3, C.teal, C.steelDark, 3).facade(-0.24, 2.57, -0.14, 0.26, 0.6, 0.28, C.teal, C.steelDark, 1).box(-0.24, 3.17, -0.14, 0.32, 0.05, 0.34, C.steelDark);
+    s.quad([0.33, 0.35, 0.42], [0.43, 0.35, 0.42], [0.43, 2.4, 0.0], [0.33, 2.4, 0.0], C.mustard).quad([0.43, 0.25, 0.42], [0.33, 0.25, 0.42], [0.33, 2.25, 0.0], [0.43, 2.25, 0.0], C.steelDark);
+    s.quad([0.435, 0.27, 0.42], [0.435, 2.27, 0], [0.435, 2.36, 0], [0.435, 0.36, 0.42], HOT, -0.8).quad([0.325, 0.27, 0.42], [0.325, 0.36, 0.42], [0.325, 2.36, 0], [0.325, 2.27, 0], HOT, -0.8);
+    hall(-0.12, 0.31, 0.6, 0.46, 0.26, 0x5f7470);
+    s.box(-0.24, 3.22, -0.14, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
+  } else if (n === 3) {
+    // Refinery: slim columns, ladders of light and two pressure balls
+    for (const [x, z, h, r] of [[-0.32, -0.3, 3.4, 0.075], [-0.1, -0.33, 2.6, 0.1], [0.12, -0.3, 3.9, 0.065], [0.32, -0.32, 2.2, 0.095]]) {
+      s.prism(x, 0.05, z, r, r, h, 9, 0xd8d4c8, C.steel);
+      for (let y = 0.5; y < h; y += 0.55) s.prism(x, y, z, r + 0.035, r + 0.035, 0.03, 9, C.steelDark).box(x + 0.02, y + 0.05, z + r + 0.02, 0.03, 0.035, 0.03, 0xffd08a, 0xffd08a, -1.6);
+    }
+    for (const x of [-0.24, 0.2]) s.made('metal', () => s.blob(x, 0.42, 0.12, 0.21, 1, 0xf7f5ee, 0, 1)).prism(x, 0.05, 0.12, 0.12, 0.12, 0.25, 6, C.steelDark);
+    s.box(0, 1.1, -0.3, 0.8, 0.05, 0.05, C.mustard).box(0, 1.9, -0.31, 0.6, 0.045, 0.045, 0xc97a35).box(0, 0.6, -0.18, 0.86, 0.05, 0.05, C.teal);
+    s.prism(0.12, 3.95, -0.3, 0.05, 0, 0.22, 6, 0xff8a2a, 0xff8a2a, -2.5);
+    hall(0, 0.38, 0.8, 0.26, 0.14, 0xa39a86);
+  } else {
+    // The great foundry: a high ribbed hall, four chimneys in a row
+    s.facade(-0.06, 0.05, 0.12, 0.8, 1.3, 0.62, 0xb35a45, C.steelDark, 1);
+    for (let k = 0; k < 5; k++) s.box(-0.42 + k * 0.18, 0.05, 0.43, 0.045, 1.38, 0.04, 0xd8c5a2);
+    s.roof(-0.06, 1.35, 0.12, 0.86, 0.34, 0.68, 0x45606b, 0xb35a45).box(-0.06, 1.62, 0.12, 0.7, 0.12, 0.12, HOT, C.steelDark, -0.7);
+    for (let k = 0; k < 4; k++) band(-0.36 + k * 0.24, -0.33, 3.1 + (k % 2) * 0.4, 0.085);
+    s.box(0.41, 0.05, 0.1, 0.1, 0.9, 0.3, C.steel, C.steelDark).box(-0.06, 0.07, 0.435, 0.3, 0.42, 0.02, HOT, HOT, -0.8);
+  }
+  return s;
+}
+
+/** What is left where a building stood, and where a wall did. */
+function ruin(): Shape {
+  const s = new Shape(), r = (k: number) => hash01(k * 13 + 77), SOOT = 0x57524c, BRICK = 0x9a5f49;
+  // Two walls broken off at different heights, and what fell between them
+  const wall = (x0: number, z0: number, x1: number, z1: number, tall: number[]) => {
+    for (let k = 0; k < tall.length; k++) {
+      const t = (k + 0.5) / tall.length, w = Math.hypot(x1 - x0, z1 - z0) / tall.length, along = Math.abs(x1 - x0) > Math.abs(z1 - z0);
+      s.box(x0 + (x1 - x0) * t, 0, z0 + (z1 - z0) * t, along ? w : 0.07, tall[k], along ? 0.07 : w, k % 2 ? BRICK : 0xa39a86, SOOT);
+    }
+  };
+  wall(-0.36, -0.34, 0.34, -0.34, [0.5, 0.36, 0.42, 0.18]);
+  wall(-0.36, -0.32, -0.36, 0.34, [0.44, 0.24, 0.3, 0.1]);
+  s.made('gravel', () => { for (let k = 0; k < 6; k++) s.blob((r(k) - 0.5) * 0.6, 0.03, (r(k + 20) - 0.5) * 0.6, 0.13 + r(k + 40) * 0.1, 0.65, k % 2 ? 0x67645e : 0x7a6a5c, k, 0); });
+  s.box(0.1, 0.12, 0.05, 0.06, 0.05, 0.6, 0x3b3a3c).box(-0.05, 0.16, 0.12, 0.55, 0.045, 0.05, 0x5b3a28).box(0.28, 0, 0.26, 0.13, 0.12, 0.1, BRICK);
+  return s;
+}
+function rubble(): Shape {
+  const s = new Shape(), r = (k: number) => hash01(k * 17 + 31);
+  s.made('stone', () => {
+    for (let k = 0; k < 9; k++) s.turned(r(k) * 0.9, () => s.box((r(k + 10) - 0.5) * 0.95, 0, (r(k + 20) - 0.5) * 0.6, 0.12 + r(k + 30) * 0.16, 0.07 + r(k + 40) * 0.13, 0.1 + r(k + 50) * 0.12, k % 2 ? 0xa39c8d : 0x8b8579, 0x77716a));
+    s.blob(0, 0.02, 0, 0.32, 0.4, 0x6f6a62, 5, 0).box(-0.34, 0, 0.08, 0.26, 0.34, 0.36, 0xa39c8d, 0x77716a);
+  });
+  return s;
+}
+
 export function makeModels(): Models {
   const m: Models = {};
   for (let n = 0; n < LOOKS; n++) {
@@ -175,6 +361,9 @@ export function makeModels(): Models {
     m[`shop1${n}`] = shop(n).build();
     m[`shop2${n}`] = store(n).build();
     m[`shop3${n}`] = skyscraper(n).build();
+    m[`home4${n}`] = landmarkHome(n).build();
+    m[`shop4${n}`] = landmarkShop(n).build();
+    m[`work4${n}`] = landmarkWork(n).build();
     for (const level of [1, 2, 3]) m[`work${level}${n}`] = works(n, level).build();
   }
 
@@ -282,6 +471,10 @@ export function makeModels(): Models {
   m.pineFar = new Shape().prism(0, 0.1, 0, 0.36, 0, 1.15, 4, 0x3a6a3b).build();
   m.oakFar = new Shape().prism(0, 0.25, 0, 0.24, 0.32, 0.25, 5, 0x4b7531).prism(0, 0.5, 0, 0.32, 0.06, 0.38, 5, 0x5a8739).build();
 
+  m.ruin = ruin().build();
+  m.rubble = rubble().build();
+  // Someone out for a walk: shoes to hat in a dozen faces
+  m.walker = new Shape().prism(0, 0, 0, 0.022, 0.036, 0.07, 4, 0x2f3b44).prism(0, 0.07, 0, 0.042, 0.025, 0.078, 5, 0xfffffe).prism(0, 0.146, 0, 0.026, 0.02, 0.042, 5, 0xd9a986, 0x4a3427).build();
   m.car = new Shape().box(0, 0.035, 0, 0.14, 0.065, 0.3, 0xffffff).box(0, 0.1, -0.02, 0.12, 0.055, 0.16, 0x1d2a30)
     .box(0, 0.15, -0.02, 0.11, 0.012, 0.13, 0xffffff).box(0.045, 0.055, 0.152, 0.03, 0.025, 0.01, 0xfff0c8, 0xfff0c8, -5).box(-0.045, 0.055, 0.152, 0.03, 0.025, 0.01, 0xfff0c8, 0xfff0c8, -5)
     .box(0.045, 0.06, -0.152, 0.03, 0.02, 0.01, 0xff2418, 0xff2418, -3).box(-0.045, 0.06, -0.152, 0.03, 0.02, 0.01, 0xff2418, 0xff2418, -3)

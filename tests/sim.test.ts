@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
-import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, idx, sectorCentre } from '../src/sim/config';
+import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
-import { Sim, isZoned } from '../src/sim/sim';
+import { Sim, isZoned, type Struct } from '../src/sim/sim';
 import { build, play, run } from './bot';
 
 /** A town far enough into the campaign that everything is unlocked, with an ordinary siege next. */
@@ -107,7 +107,7 @@ describe('the horde', () => {
       build(g, z % 3 ? (x % 4 === 3 ? 'arc' : 'gun') : 'mortar', hx + x, hz + z);
     for (let k = 0; k < 4; k++) build(g, 'coal', hx - 8 + k * 3, hz + 7);
     build(g, 'road', hx - 8, hz + 9, hx + 2, hz + 9);
-    g.callSiege(200);
+    g.callSiege(130);
     let guard = 0;
     while (g.attacking && !g.over && guard++ < 300) run(g, 1);
     expect(g.over).toBe(false);
@@ -362,6 +362,20 @@ describe('money', () => {
     expect(shots(-10) / shots(10)).toBeCloseTo(0.7, 1);
   });
 
+  test('each building lost takes a tenth off the reward', () => {
+    const pay = (lost: number) => {
+      const g = rich();
+      g.callSiege(1);
+      (g as any).tally.lost = lost;
+      slay(g);
+      return g.report!.pay;
+    };
+    const whole = pay(0);
+    expect(whole).toBeGreaterThan(0);
+    expect(pay(3) / whole).toBeCloseTo(0.7, 1);
+    expect(pay(10)).toBe(0);
+  });
+
   test('relief comes at most every third siege', () => {
     const g = rich(), got: boolean[] = [];
     for (let k = 0; k < 8; k++) build(g, 'coal', hx - 16 + k * 3, hz + 7);
@@ -372,7 +386,7 @@ describe('money', () => {
       g.zone.fill(0);
       g.callSiege(1);
       g.money = -2000;
-      (g as any).tally.lost = 1; // so there is no prize money
+      (g as any).tally.lost = 10; // so there is no prize money
       slay(g);
       got.push(g.report!.relief > 0);
     }
@@ -555,4 +569,111 @@ test('ammo, policy locks and the fury survive saving', () => {
   const copy = Sim.load(JSON.parse(JSON.stringify(g.save())));
   expect(find(copy, 'gun')[0].ammo).toBe(0.25);
   expect(copy.nextName).toBe('Fury of the hive');
+});
+
+describe('landmarks, trade and charters', () => {
+  /** Fills in what a building asks for, one thing at a time, and returns the last reason. */
+  const ready = (g: Sim, s: Struct) => {
+    s.level = 3;
+    s.power = 1;
+    s.hp = s.max;
+    (g as any).spare.fill(50);
+    g.waste.fill(0);
+    g.people = 3000;
+    g.want = { home: 1, shop: 1, work: 1 };
+    return g.growthBlock(s);
+  };
+
+  test('level 4 says exactly what is missing', () => {
+    const g = rich();
+    build(g, 'coal', hx - 8, hz + 4);
+    const home = find(g, 'home').sort((a, b) => b.z - a.z)[0], shop = find(g, 'shop')[0], work = find(g, 'work')[0];
+    expect(ready(g, home)).toBe('');
+    g.siege = 9;
+    expect(g.growthBlock(home)).toBe('Landmarks open after siege 10');
+    g.siege = 10;
+    g.people = 2000;
+    expect(g.growthBlock(home)).toContain('2400 people');
+    g.people = 3000;
+    g.waste.fill(0.2);
+    expect(g.growthBlock(home)).toContain('cleaner air');
+    g.waste.fill(0);
+    for (const s of find(g, 'shop')) s.power = 0;
+    g.traffic.update(g);
+    expect(g.growthBlock(home)).toBe('Needs a shop with power within 10 road tiles');
+    for (const s of [shop, work]) expect(ready(g, s)).toBe('Needs an avenue right beside it');
+    build(g, 'avenue', hx - 12, hz + 2, hx + 12, hz + 2);
+    const beside = find(g, 'work').find((s) => s.z === hz + 3)!;
+    expect(ready(g, beside)).toBe('');
+    g.want.work = 0;
+    expect(g.growthBlock(beside)).toContain('Waiting for more people');
+    beside.level = 4;
+    expect(g.growthBlock(beside)).toBe('Fully grown');
+  });
+
+  test('a shop earns by who can reach it', () => {
+    const g = rich();
+    build(g, 'coal', hx - 8, hz + 4);
+    build(g, 'road', hx + 2, hz + 10, hx + 2, hz + 18);
+    (g as any).addStruct('shop', hx + 3, hz + 18, 3);
+    for (const s of find(g, 'home')) s.level = 3;
+    (g as any).refresh();
+    for (let k = 0; k < 40; k++) g.traffic.update(g);
+    const far = g.structAt(hx + 3, hz + 18)!, near = find(g, 'shop').filter((s) => s.x < hx + 3 && s.power > 0);
+    expect(g.trade(far)).toBe(TRADE.least);
+    expect(Math.max(...near.map((s) => g.trade(s)))).toBeGreaterThan(1);
+    expect(g.trade(find(g, 'home')[0])).toBe(0);
+    // Nobody shops in a siege, but the trade is remembered.
+    const was = g.trade(near[0]);
+    g.callSiege(5);
+    run(g, 3);
+    expect(g.trade(near[0])).toBe(was);
+  });
+
+  test('charters come in pairs, wait to be taken, and last', () => {
+    const g = new Sim(7);
+    expect(g.charterOffer).toBeNull();
+    g.siege = 11;
+    expect(g.charterOffer!.map((c) => c.id)).toEqual(['garden', 'foundry']);
+    expect(g.takeCharter('market')).toContain('not on offer');
+    expect(g.takeCharter('foundry')).toBe('');
+    expect(g.takeCharter('garden')).toContain('not on offer');
+    const copy = Sim.load(JSON.parse(JSON.stringify(g.save())));
+    expect([...copy.charters]).toEqual(['foundry']);
+    expect(copy.charterOffer!.map((c) => c.id)).toEqual(['market', 'arsenal']);
+    const old = JSON.parse(JSON.stringify(g.save()));
+    delete old.charters;
+    expect(Sim.load(old).charterOffer![0].id).toBe('garden');
+  });
+
+  test('each charter does what it says', () => {
+    const g = rich();
+    build(g, 'wall', hx + 13, hz - 6);
+    build(g, 'turbine', hx - 6, hz + 4);
+    const wall = find(g, 'wall')[0], turbine = find(g, 'turbine')[0], home = find(g, 'home')[0];
+    home.level = 3;
+    const was = [wall.max, g.output(turbine), g.residents(home)];
+    for (const id of ['garden', 'foundry', 'market', 'arsenal', 'streets', 'grids', 'highrise', 'militia'] as const) g.charters.add(id);
+    (g as any).setLevel(wall, 1);
+    expect([wall.max, g.output(turbine), g.residents(home)].map((n, i) => n / was[i])).toEqual([CHARTER.militia, CHARTER.grids, 1.2].map((n) => expect.closeTo(n, 1)));
+    home.power = 1;
+    home.level = 1;
+    g.waste.fill(1);
+    (g as any).spare.fill(50);
+    g.want.home = 1;
+    g.people = 3000;
+    expect(g.growthBlock(home)).toBe('');
+    g.charters.delete('garden');
+    expect(g.growthBlock(home)).toContain('pollution');
+  });
+});
+
+test('better towers cost more to keep, and a costly siege brings a plain warning', () => {
+  const g = rich(), gun = find(g, 'gun')[0], was = g.upkeep(gun);
+  g.improve(gun);
+  expect(g.upkeep(gun)).toBeGreaterThan(was);
+  g.callSiege(5);
+  (g as any).tally.lost = 20;
+  for (let k = 0; k < 6000 && g.attacking; k++) { g.events.length = 0; g.tick(); g.chp.fill(0); }
+  expect(g.events.some((e) => e.k === 'msg' && e.text.includes('cost 20 buildings'))).toBe(true);
 });

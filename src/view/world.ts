@@ -59,6 +59,7 @@ export class World {
   private routeAge = 99;
   private overlayAge = 99;
   private massAge = 0;
+  private woundAge = 0;
   private sky = new Sky();
   private weather = new Weather();
   private post = new Post();
@@ -129,17 +130,23 @@ export class World {
     this.ring.visible = false;
 
     this.flare = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
-      uniforms: { uLeft: this.flareAt.uLeft, uAge: this.flareAt.uAge }, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true,
+      uniforms: { uLeft: this.flareAt.uLeft, uAge: this.flareAt.uAge }, transparent: true, depthWrite: false, depthTest: false, premultipliedAlpha: true,
       vertexShader: 'varying vec2 vQ; void main() { vQ = position.xz * 1.25; gl_Position = projectionMatrix * modelViewMatrix * vec4(position * 1.25, 1.0); }',
       fragmentShader: `uniform float uLeft, uAge; varying vec2 vQ;
         void main() {
           float d = length(vQ), beat = 0.72 + 0.28 * sin(uAge * 7.0), on = min(1.0, uAge * 5.0) * min(1.0, uLeft * 1.5);
           // It lands wide and closes in on the spot.
-          float r = 1.0 + 0.22 * exp(-uAge * 7.0), rim = exp(-pow((d - r) * 26.0, 2.0)) * 2.4 + exp(-pow((d - r) * 7.0, 2.0)) * 0.55;
-          float turn = atan(vQ.y, vQ.x) + uAge * 0.5, dash = 0.45 + 0.55 * smoothstep(-0.3, 0.1, sin(turn * 8.0));
-          float wave = fract(uAge * 0.8), ripple = exp(-pow((d - (1.0 - wave)) * 16.0, 2.0)) * wave * (1.0 - wave) * 1.6;
-          float k = (rim * dash * beat + ripple + 0.1 * smoothstep(1.0, 0.3, d)) * on * smoothstep(1.25, 1.12, d);
-          gl_FragColor = vec4(vec3(2.6, 0.75, 0.16) * k, 0.0);
+          float r = 1.0 + 0.22 * exp(-uAge * 7.0), px = fwidth(d), wide = max(0.028, px * 1.3), off = abs(d - r);
+          // A pale line no fire has the colour of, cased in black so it holds against flames and snow alike.
+          float line = 1.0 - smoothstep(wide, wide + px, off), casing = 1.0 - smoothstep(wide * 2.0, wide * 3.2 + px, off);
+          float turn = atan(vQ.y, vQ.x) + uAge * 0.35, a = (fract(turn / 1.5708) - 0.5) * 1.5708;
+          // Four arrowheads point in at the spot from outside the line.
+          vec2 p = vec2(d * sin(a), d * cos(a) - r);
+          float tip = max(abs(p.x) * 0.9 - (p.y - 0.03), p.y - 0.2), head = 1.0 - smoothstep(-px, px, tip), shell = 1.0 - smoothstep(0.02, 0.05 + px, tip);
+          float glow = exp(-off * 9.0) * 0.3 * beat + 0.05 * smoothstep(1.0, 0.2, d);
+          float wave = fract(uAge * 0.8), ripple = (1.0 - smoothstep(px, px * 2.5 + 0.02, abs(d - r * (1.0 - wave * 0.55)))) * (1.0 - wave) * 0.55;
+          float solid = max(max(line, head), ripple) * on, dark = max(casing, shell) * 0.6 * on;
+          gl_FragColor = vec4(vec3(1.9, 1.75, 0.75) * solid * (0.85 + 0.15 * beat) + vec3(1.6, 1.0, 0.2) * glow * on, max(solid, dark));
         }`,
     }));
     this.flare.renderOrder = 6;
@@ -164,7 +171,7 @@ export class World {
     this.ground = new Ground(sim);
     this.buildings = new Buildings(sim, this.lights, this.rig.sees);
     this.horde = new HordeView(sim);
-    this.effects = new Effects(sim, this.buildings.carGeometry(), this.lights, this.rig.sees);
+    this.effects = new Effects(sim, this.buildings, this.lights, this.rig.sees);
     this.grass = new Grass(this.ground.free, 9000);
     this.content.add(this.ground.group, this.buildings.group, this.buildings.scenery, this.horde.group, this.grass.mesh, this.effects.group);
     this.seen = -1;
@@ -286,7 +293,7 @@ export class World {
     f.uAge.value = f.age;
     f.uLeft.value = f.left;
     const r = this.flare.scale.x, k = Math.min(1, f.age * 5, f.left * 1.5) * (0.85 + 0.25 * Math.sin(f.age * 7));
-    this.lights.add(f.x, f.z, r * 2.2, [1, 0.36, 0.1], 1.5 * k);
+    this.lights.add(f.x, f.z, r * 2.2, [1, 0.6, 0.2], 0.9 * k);
     f.left -= game;
   }
 
@@ -370,7 +377,11 @@ export class World {
     }
     rig.moved = false;
 
+    this.buildings.recoil(sim.events, this.time);
     this.buildings.animate(this.time, span < 120);
+    // Damage shows a moment after it is done, a few times a second at most.
+    this.woundAge += dt;
+    if (this.woundAge > 0.35) { this.woundAge = 0; this.buildings.weather(); }
     this.buildings.setFar(rig.x, rig.z, this.quality === 'low' ? 0 : span > 62 ? 0 : 8 + span * 0.5);
 
     const u = this.ground.uniforms;
@@ -394,7 +405,7 @@ export class World {
     this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, this.quality === 'low' ? -1 : 1 - smooth(26, 34, span), rig.cam.position, rig.sees);
 
     this.effects.play(sim.events, span < 60, eye);
-    this.effects.update(game, span < 75, eye);
+    this.effects.update(game, span < 75, eye, TIERS[this.quality].grass, this.still);
     this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), style.grass ? TIERS[this.quality].grass : 0, panned, rig.sees);
     this.burnFlare(dt, game);
 

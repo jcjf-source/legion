@@ -1,11 +1,11 @@
 import {
-  AGES, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, FIRST_SIEGE_DAYS,
+  AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, FIRST_SIEGE_DAYS,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
-  SIEGE_GAP_DAYS, SIEGE_TIMEOUT, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
+  SIEGE_GAP_DAYS, SECOND_GAP_DAYS, SIEGE_TIMEOUT, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
   WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
   siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, type Omen,
-  RATION_LOSS, REBUILD_UPGRADES, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
+  RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD_UPGRADES, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
 } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
@@ -55,7 +55,7 @@ export interface SiegeReport {
   name: string;
   /** Creatures still alive when time ran out. */
   left: number;
-  /** Money for losing nothing, with whether it was raised for calling the siege early, and any relief grant. */
+  /** Money for losing little or nothing, with whether it was raised for calling the siege early, and any relief grant. */
   pay: number;
   early: boolean;
   relief: number;
@@ -113,6 +113,7 @@ export interface SaveData {
   rage?: boolean;
   relieved?: number;
   policyLocks?: PolicyId[];
+  charters?: CharterId[];
 }
 
 interface Hive {
@@ -160,6 +161,8 @@ export class Sim {
   /** A heart has broken and the hive's answer is on its way. */
   rage = false;
   techs = new Set<TechId>();
+  /** Charters granted so far, for good. */
+  charters = new Set<CharterId>();
   policies: Record<PolicyId, boolean> = { curfew: false, conscription: false, rationing: false };
   /** Policies changed since the last siege, which cannot change again until the next one is over. */
   private policyLocks = new Set<PolicyId>();
@@ -188,6 +191,7 @@ export class Sim {
   private breakers = 0;
   private scouted = false;
   private relieved = -RELIEF.every; // siege of the last relief grant
+  private alarm = 1; // share of the hall's health at which the next alarm sounds
   private hurried = false; // this siege was called well before its time
   private mix: Record<Trait, number> = { climb: 0, shell: 0, run: 0, ground: 0 };
   private prong = -1; // tile where the second half of a two-pronged siege comes in
@@ -287,7 +291,7 @@ export class Sim {
 
   private maxHp(kind: Kind, level: number): number {
     const step = isZoned(kind) ? 0.8 : isWeapon(kind) ? TOWER_UP.hp : 0;
-    return KINDS[kind].hp * (1 + (level - 1) * step) * (isBarrier(kind) ? (this.techs.has('masonry') ? 1.6 : 1) * (this.techs.has('concrete') ? 2 : 1) : 1);
+    return KINDS[kind].hp * (1 + (level - 1) * step) * (isWeapon(kind) && this.charters.has('militia') ? CHARTER.militiaTowers : 1) * (isBarrier(kind) ? (this.techs.has('masonry') ? 1.6 : 1) * (this.techs.has('concrete') ? 2 : 1) * (this.charters.has('militia') ? CHARTER.militia : 1) : 1);
   }
 
   /** Changes a building's level, keeping the share of its health. */
@@ -703,6 +707,23 @@ export class Sim {
     return '';
   }
 
+  /** The charter waiting to be chosen, oldest first. It stays until it is taken. */
+  get charterOffer(): [Charter, Charter] | null {
+    return CHARTERS.find((c) => c.siege <= this.siege && !c.pair.some((o) => this.charters.has(o.id)))?.pair ?? null;
+  }
+
+  /** Grants one of the two charters on offer, for good. Returns a reason if it cannot. */
+  takeCharter(id: string): string {
+    const pick = this.charterOffer?.find((c) => c.id === id);
+    if (!pick) return 'That charter is not on offer';
+    this.charters.add(pick.id);
+    for (const s of this.structs) if (s) this.setLevel(s, s.level);
+    this.undoSteps = [];
+    this.touch();
+    this.refresh();
+    return '';
+  }
+
   marchProblem(): string {
     if (this.won) return 'The hive is already dead';
     if (this.hive.open) return 'The way is already open';
@@ -735,7 +756,7 @@ export class Sim {
   }
 
   /** How fast crews work: keen under conscription, sullen when they are not paid. */
-  private get haste() { return (this.policies.conscription ? 1.25 : 1) * (this.money < 0 ? DEBT_HASTE : 1); }
+  private get haste() { return (this.policies.conscription ? 1.25 : 1) * (this.money < 0 ? DEBT_HASTE : 1) * (this.charters.has('arsenal') ? CHARTER.arsenalHaste : 1); }
 
   /** Towers fire on the heart while no creature is about. In a siege, `fire` turns idle ones on it too. */
   private batter() {
@@ -884,7 +905,7 @@ export class Sim {
 
   output(s: Struct): number {
     const base = KINDS[s.kind].supply ?? 0;
-    return s.kind === 'turbine' ? base * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'wind' ? 2 : 1) * (this.techs.has('turbines') ? 1.6 : 1) : base;
+    return s.kind === 'turbine' ? base * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'wind' ? 2 : 1) * (this.techs.has('turbines') ? 1.6 : 1) * (this.charters.has('grids') ? CHARTER.grids : 1) : base;
   }
 
   usage(s: Struct): number {
@@ -894,24 +915,33 @@ export class Sim {
   }
 
   residents(s: Struct): number {
-    return Math.round(PEOPLE[s.level] * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'farm' ? 1.25 : 1));
+    return Math.round(PEOPLE[s.level] * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'farm' ? 1.25 : 1) * (s.level > 2 && this.charters.has('highrise') ? CHARTER.highrise : 1));
+  }
+
+  /** How well a shop earns for its size, from the shoppers who reach it. 0 when it is dark or not a shop. */
+  trade(s: Struct): number { return this.traffic.trade(this, s); }
+
+  /** Running costs per day. Better towers cost more to keep. */
+  upkeep(s: Struct): number {
+    return KINDS[s.kind].upkeep * (isWeapon(s.kind) ? 1 + (s.level - 1) * TOWER_UP.upkeep : 1);
   }
 
   private census() {
-    let people = 0, shop = 0, work = 0, ore = 0, upkeep = 0, waste = 0, homesLit = 0;
+    let people = 0, shop = 0, sales = 0, work = 0, ore = 0, upkeep = 0, waste = 0, homesLit = 0;
+    const foundry = this.charters.has('foundry');
     this.waste.fill(0);
     for (const s of this.structs) {
       if (!s) continue;
-      upkeep += KINDS[s.kind].upkeep;
+      upkeep += this.upkeep(s);
       const lit = s.power > 0;
       if (s.kind === 'home') { const n = this.residents(s); people += n; if (lit) homesLit += n; }
-      else if (s.kind === 'shop') shop += lit ? SHOP_JOBS[s.level] : 0;
+      else if (s.kind === 'shop' && lit) { shop += SHOP_JOBS[s.level]; sales += SHOP_JOBS[s.level] * this.trade(s); }
       else if (s.kind === 'work') {
         const n = lit ? WORK_JOBS[s.level] : 0;
         work += n;
         if (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'ore') ore += n;
       }
-      const w = (KINDS[s.kind].waste ?? 0) * (s.kind === 'work' ? s.level : 1) * (this.techs.has('filters') ? 0.5 : 1);
+      const w = (KINDS[s.kind].waste ?? 0) * (s.kind === 'work' ? s.level * (foundry ? CHARTER.foundry : 1) : 1) * (this.techs.has('filters') ? 0.5 : 1);
       if (w > 0) {
         waste += w;
         const r = s.kind === 'coal' ? 9 : 4, cx = s.x + s.size / 2, cz = s.z + s.size / 2;
@@ -919,12 +949,14 @@ export class Sim {
           for (let x = Math.floor(cx - r); x <= cx + r; x++) {
             if (!inside(x, z)) continue;
             const d = Math.hypot(x + 0.5 - cx, z + 0.5 - cz);
-            if (d < r) this.waste[idx(x, z)] += (s.kind === 'coal' ? 1.2 : 0.22 * s.level) * (1 - d / r);
+            if (d < r) this.waste[idx(x, z)] += (s.kind === 'coal' ? 1.2 : 0.22 * s.level * (foundry ? CHARTER.foundry : 1)) * (1 - d / r);
           }
       }
     }
     let roads = 0;
     for (let i = 0; i < TILES; i++) roads += this.road[i] === 2 ? 3 : this.road[i];
+    if (this.charters.has('market')) sales *= CHARTER.market;
+    const craft = (work + ore * 0.5) * (foundry ? CHARTER.foundry : 1);
     const jobs = shop + work;
     const staffed = jobs ? Math.min(1, people / jobs) : 0;
     this.people = people;
@@ -932,7 +964,7 @@ export class Sim {
     this.shopJobs = shop;
     this.wasteTotal = waste + people * 0.02;
     // Jams cost money: late workers and late goods.
-    const gross = (homesLit * TAX.home + (shop * TAX.shop + (work + ore * 0.5) * TAX.work) * staffed * (this.policies.rationing ? 1 - RATION_LOSS : 1)) * (0.35 + 0.65 * this.traffic.flow) / (1 + people / CROWD);
+    const gross = (homesLit * TAX.home + (sales * TAX.shop + craft * TAX.work) * staffed * (this.policies.rationing ? 1 - RATION_LOSS : 1)) * (0.35 + 0.65 * this.traffic.flow) / (1 + people / (CROWD * (this.charters.has('highrise') ? CHARTER.highriseCrowd : 1)));
     const kept = (this.policies.conscription ? 0.8 : 1) * (this.policies.curfew && this.attacking ? 0.5 : 1);
     this.income = gross * kept - upkeep - roads * 0.15;
     // New arrivals come even without jobs at first, so a small town can always restart.
@@ -986,21 +1018,33 @@ export class Sim {
   }
 
   private upgrade(s: Struct) {
-    if (this.growthBlock(s)) return;
+    if (this.growthBlock(s) || (s.level >= 3 && this.rng.next() > LANDMARK.chance)) return;
     this.setLevel(s, s.level + 1);
     this.touch();
   }
 
   /** Why a zoned building is not growing, or '' when it can. */
   growthBlock(s: Struct): string {
-    if (s.level >= 3) return 'Fully grown';
+    if (s.level >= MAX_ZONED) return 'Fully grown';
     if (s.power <= 0) return 'No power';
     if (this.spare[s.net] < -2) return 'Its road grid is short of power';
     if (this.policies.rationing) return 'Held back by power rationing';
-    if (s.kind === 'home' && this.waste[idx(s.x, s.z)] > 0.35) return 'Too much pollution nearby';
+    const top = s.level + 1 === MAX_ZONED, road = this.roadNear(s.x, s.z);
+    if (top && this.siege < LANDMARK.siege) return `Landmarks open after siege ${LANDMARK.siege}`;
+    const bear = (top ? LANDMARK.waste : HOME_WASTE) * (this.charters.has('garden') ? CHARTER.garden : 1);
+    if (s.kind === 'home' && this.waste[idx(s.x, s.z)] > bear) return top ? 'Needs cleaner air to become a landmark' : 'Too much pollution nearby';
     if (this.people < LEVEL_PEOPLE[s.level]) return `Grows once the city reaches ${LEVEL_PEOPLE[s.level]} people`;
+    if (top && s.kind === 'home' && !this.traffic.shopNear(road)) return `Needs a shop with power within ${LANDMARK.shop} road tiles`;
+    if (top && s.kind !== 'home' && !this.besideAvenue(s)) return 'Needs an avenue right beside it';
     if (s.hp < s.max * 0.9) return 'Damaged';
+    if (s.kind === 'home' ? this.want.home <= 0 : s.kind === 'shop' ? this.want.shop <= 0 : this.want.work <= 0)
+      return s.kind === 'home' ? 'Waiting for more jobs in the city' : 'Waiting for more people in the city';
     return '';
+  }
+
+  private besideAvenue(s: Struct): boolean {
+    for (let z = s.z - 1; z <= s.z + 1; z++) for (let x = s.x - 1; x <= s.x + 1; x++) if (inside(x, z) && this.road[idx(x, z)] === 2) return true;
+    return false;
   }
 
   // ---------------------------------------------------------------- hive
@@ -1134,6 +1178,7 @@ export class Sim {
     if (this.attacking || this.over || this.won) return;
     const omen = this.omen, name = this.nextName;
     this.hurried = this.early;
+    this.alarm = 1;
     this.spawnLeft = size ?? this.nextSize;
     this.prong = omen?.id === 'prongs' ? this.flank() : -1;
     this.mix = this.breeding(omen);
@@ -1147,7 +1192,7 @@ export class Sim {
     // Scouts still on the map count as part of the siege.
     this.tally = { sent: this.spawnLeft + this.count, killed: 0, lost: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
     this.dry = 0;
-    const usual = Math.floor(this.spawnLeft / BREAKER_EVERY), old = this.siege + 1 >= BREAKER_FROM;
+    const usual = Math.floor(this.spawnLeft / BREAKER_EVERY) * (this.siege + 1 === BREAKOUT ? LAST_STAND : 1), old = this.siege + 1 >= BREAKER_FROM;
     this.breakers = omen?.id === 'beasts' ? Math.max(old ? BEASTS : 2, usual * BEASTS) : old ? Math.max(+((this.siege + 1) % BIG_EVERY === 0), usual) : 0;
     this.report = null;
     this.say(`Siege ${this.siege + 1}${name ? `, ${name}` : ''}: ${this.spawnLeft.toLocaleString('en')} creatures are leaving the hive.`, 'bad');
@@ -1188,7 +1233,7 @@ export class Sim {
     const name = this.nextName;
     this.attacking = false;
     this.siege++;
-    this.nextSiege = this.time + (this.rage ? HEART_PAUSE : SIEGE_GAP_DAYS * DAY);
+    this.nextSiege = this.time + (this.rage ? HEART_PAUSE : (this.siege === 1 ? SECOND_GAP_DAYS : SIEGE_GAP_DAYS) * DAY);
     this.scouted = false;
     this.prong = -1;
     this.policyLocks.clear();
@@ -1196,7 +1241,8 @@ export class Sim {
     // A few stragglers slinking home still counts as a win; a crowd of them does not.
     const beaten = left <= this.tally.sent * STRAGGLERS;
     let pay = 0, relief = 0;
-    if (beaten && !this.tally.lost) pay = Math.round(Math.min(CLEAN_PAY.most, CLEAN_PAY.perSiege * this.siege) * (this.hurried ? 1 + CLEAN_PAY.early : 1));
+    // Each building lost costs a tenth of the reward.
+    if (beaten) pay = Math.round(Math.max(0, 1 - this.tally.lost / 10) * Math.min(CLEAN_PAY.most, CLEAN_PAY.perSiege * this.siege) * (this.hurried ? 1 + CLEAN_PAY.early : 1));
     this.money += pay;
     if (this.money < RELIEF.below && this.income < 0 && this.siege - this.relieved >= RELIEF.every) {
       relief = RELIEF.base + RELIEF.perSiege * this.siege;
@@ -1219,11 +1265,21 @@ export class Sim {
       name, left, pay, early: this.hurried, relief,
     };
     this.raging = false;
+    this.warn(this.tally.lost);
+    if (this.siege === BREAKOUT - 1) this.say('One more siege stands between you and the open map. The hive is sending twice the usual breakers to stop you.', 'bad');
     if (this.siege === BREAKOUT) this.say('You have broken out! Your first outpost can now be founded in a neighbouring sector.', 'good');
     else if (this.siege > BREAKOUT && (this.siege - BREAKOUT) % CLAIM_EVERY === 0 && this.claims) this.say('The city can found another outpost.', 'good');
     if (BLIGHT_AT.includes(this.siege) || (this.siege > BREAKOUT && (this.siege - BREAKOUT) % BLIGHT_EVERY === 0)) this.spreadBlight();
+    if (CHARTERS.some((c) => c.siege === this.siege)) this.say('The town may take a new charter. Choose one of two, for good.', 'good');
     const next = this.omen;
     if (next) this.say(`Next comes ${next.name}. ${next.text}`, 'info');
+  }
+
+  /** Says plainly after a costly siege that the defence is falling behind, and how much worse the next one will be. */
+  private warn(lost: number) {
+    if (lost < WARN_LOST) return;
+    const more = Math.round((this.nextSize * siegeHealth(this.siege) / (this.tally.sent * siegeHealth(this.siege - 1)) - 1) * 100);
+    this.say(`That siege cost ${lost} buildings${more > 4 ? `, and the next will be ${more}% stronger` : ''}. The defence is falling behind: add or improve towers along the red line.`, 'bad');
   }
 
   private winGame() {
@@ -1356,7 +1412,7 @@ export class Sim {
   }
 
   private resupply() {
-    const rate = RESUPPLY * (this.techs.has('drills') ? 1.5 : 1);
+    const rate = RESUPPLY * (this.techs.has('drills') ? 1.5 : 1) * (this.charters.has('arsenal') ? CHARTER.arsenal : 1);
     for (const s of this.structs)
       if (s && s.ammo < 1 && this.usesAmmo(s)) s.ammo = Math.min(1, s.ammo + rate * this.traffic.supplyRate(this, s));
   }
@@ -1478,6 +1534,10 @@ export class Sim {
   private hurt(s: Struct, amount: number) {
     if (s.hp <= 0) return;
     s.hp -= amount;
+    if (s.kind === 'hall' && s.hp > 0 && s.hp < s.max * this.alarm) {
+      this.say(this.alarm === 1 ? 'The city hall is under attack!' : 'The city hall is half destroyed! If it falls, the city falls.', 'bad');
+      this.alarm = this.alarm === 1 ? 0.5 : 0;
+    }
     if (s.hp > 0) return;
     this.tally.lost++;
     if (s.kind === 'home') this.tally.people += this.residents(s);
@@ -1618,7 +1678,7 @@ export class Sim {
       structs: this.structs.filter((s) => s !== null).map((s) => [s.kind, s.x, s.z, s.level, s.hp, s.ammo]),
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
-      rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks],
+      rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
     };
   }
 
@@ -1633,6 +1693,7 @@ export class Sim {
     }
     for (const i of d.avenues ?? []) g.road[i] = 2;
     for (const t of d.techs ?? []) g.techs.add(t);
+    for (const c of d.charters ?? []) g.charters.add(c);
     Object.assign(g.policies, d.policies);
     g.won = d.won ?? false;
     g.rage = d.rage ?? false;

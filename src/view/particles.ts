@@ -39,8 +39,9 @@ export class Puffs {
       // Fire leaves alpha alone, since that is where wet ground keeps its reflections.
       blending: fire ? THREE.AdditiveBlending : THREE.NormalBlending, premultipliedAlpha: fire,
       vertexShader: /* glsl */ `
-        attribute vec4 at, tint; varying vec2 vQ; varying vec4 vT; varying vec3 vW; varying float vD;
+        attribute vec4 at, tint; varying vec2 vQ; varying vec4 vT; varying vec3 vW, vS; varying float vD; uniform vec3 uSunDir;
         void main() {
+          vS = mat3(viewMatrix) * uSunDir;
           vec4 m = viewMatrix * vec4(at.xyz, 1.0);
           m.xy += position.xy * at.w;
           vQ = position.xy; vT = tint; vW = at.xyz; vD = -m.z;
@@ -51,15 +52,18 @@ export class Puffs {
         }`,
       fragmentShader: /* glsl */ `
         ${GLSL}
-        varying vec2 vQ; varying vec4 vT; varying vec3 vW; varying float vD;
+        varying vec2 vQ; varying vec4 vT; varying vec3 vW, vS; varying float vD;
         void main() {
           float d = dot(vQ, vQ);
           if (d > 1.0) discard;
           float lump = texture2D(uNoise, vQ * 0.16 + vW.xz * 0.13 + vec2(0.0, uTime * 0.03)).r;
           ${fire
-    ? 'float a = pow(1.0 - d, 2.0) * (0.55 + lump * 0.9); gl_FragColor = vec4(vT.rgb * a * vT.a, 0.0);'
-    : `float a = smoothstep(0.0, 0.75, (1.0 - d) * (0.35 + lump * 1.1)) * vT.a;
-          vec3 c = vT.rgb * (uSkyCol * 1.1 + uSunCol * (0.45 + 0.35 * vQ.y) + lampLight(vW) * 1.3);
+    ? 'float a = pow(1.0 - d, 2.0) * (0.25 + 2.0 * smoothstep(0.3, 0.75, lump - d * 0.12)); gl_FragColor = vec4(vT.rgb * a * vT.a, 0.0);'
+    : `// Eaten away at the edges by noise, and lit as a ball, so it billows instead of showing as a disc.
+          float a = smoothstep(0.06, 0.8, (1.0 - d) * 1.15 - (1.0 - lump) * 0.75) * vT.a;
+          vec3 ball = normalize(vec3(vQ + (lump - 0.5) * 1.2, 1.1 - d));
+          vec3 lamp = lampLight(vW);
+          vec3 c = vT.rgb * (uSkyCol * (0.95 + 0.3 * vQ.y) + uSunCol * (0.2 + 0.75 * max(dot(ball, vS), 0.0)) + lamp / (1.0 + dot(lamp, vec3(0.3))) * 1.2);
           gl_FragColor = vec4(withFog(c, vD), a);`}
         }`,
     }));

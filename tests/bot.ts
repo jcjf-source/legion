@@ -1,4 +1,4 @@
-import { Breed, DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, SECTORS, TECHS, sectorCentre } from '../src/sim/config';
+import { Breed, CHARTERS, DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, SECTORS, TECHS, TOWER_WAVE, sectorCentre } from '../src/sim/config';
 import { Sim, isZoned, type Tool } from '../src/sim/sim';
 
 export const run = (g: Sim, seconds: number) => {
@@ -12,20 +12,31 @@ const [hx, hz] = sectorCentre(HOME_SECTOR);
 export const build = (g: Sim, tool: Tool, x0: number, z0: number, x1 = x0, z1 = z0) =>
   g.apply(g.plan(tool, x0, z0, x1, z1));
 
+export interface Style {
+  defend: boolean;
+  walls: boolean;
+  /** Builds far fewer towers, looks in every third day, seldom improves anything and never focuses fire. */
+  weak?: boolean;
+  /** Which charter to take from each pair, 0 or 1. */
+  charters?: number[];
+}
+
 /** A plain, sensible player: grows a grid town, keeps the lights on, and spends the rest on defence. */
 export class Bot {
   private step = 0;
   private towers = 0;
   /** From here on the money goes to the march, unless there is plenty. */
-  private get saving() { return this.g.siege >= 31 && !this.g.hive.open && this.g.money < 25000; }
-  constructor(private g: Sim, private opts: { defend: boolean; walls: boolean }) {}
+  private get saving() { return this.g.siege >= 34 && !this.g.hive.open && this.g.money < 25000; }
+  constructor(private g: Sim, private opts: Style) {}
 
   day() {
-    const g = this.g;
+    const g = this.g, offer = g.charterOffer;
+    if (offer) g.takeCharter(offer[this.opts.charters?.[CHARTERS.findIndex((c) => c.pair === offer)] ?? 0].id);
     if (g.hive.open) this.attackHeart();
-    if (g.rebuildCost && this.opts.defend) g.rebuild();
+    // Saving for the march comes before mending everything.
+    if (g.rebuildCost && this.opts.defend && (!this.saving || g.rebuildCost < g.money * 0.4)) g.rebuild();
     this.relink();
-    if (g.supply < g.demandPower + 6) this.place(g.money > 2600 ? 'coal' : 'turbine', hx - 14, hz + 10, 40);
+    if (g.supply < g.demandPower + 6) this.place(g.money > 2600 && !g.charters.has('grids') ? 'coal' : 'turbine', hx - 14, hz + 10, 40);
     // A tower whose street has been cut off gets a turbine of its own.
     const dark = g.structs.find((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && s.power <= 0);
     if (dark && g.money > 400) this.place('turbine', dark.x, dark.z, 5);
@@ -33,17 +44,21 @@ export class Bot {
     if (g.supply < g.demandPower && g.siege > 5 && g.money < 3000) return;
     const siegeSoon = (g.nextSiege - g.time) / DAY < 3;
     if (this.opts.defend) {
-      const goal = Math.min(80, 3 + Math.floor(g.siege * 2.4));
-      while (!this.saving && this.towers < goal && g.money > 900) {
+      const goal = this.opts.weak ? 2 + Math.floor(g.siege * 1.2) + (g.money > 20000 ? 4 : 0) : Math.min(36, 5 + Math.floor(g.siege * 1.3));
+      const hold = this.study(), best = TOWER_WAVE.filter((w) => w <= g.siege).length - 1;
+      // Better towers come before more towers, then idle money becomes more of them.
+      const grown = g.structs.every((s) => !s || !(s.kind in { gun: 1, arc: 1, mortar: 1 }) || s.level >= best);
+      while (!this.saving && !hold && g.money > 900 && (this.towers < goal || (!this.opts.weak && grown && g.money > 9000 && this.towers < goal + 24))) {
         const want: Tool = this.towers % 3 === 1 ? 'mortar' : this.towers % 3 === 2 ? 'arc' : 'gun', tool = g.locked(want) ? 'gun' : want;
-        if (!this.guardRoute(tool, this.towers) && !this.place(tool, hx + 3, hz, 20)) break;
+        if (!this.guardRoute(tool) && !this.place(tool, hx + 3, hz, 20)) break;
         this.towers++;
       }
-      this.guardFlank();
-      this.invest();
+      if (!this.opts.weak && !this.saving) this.guardFlank();
+      if (!this.opts.weak || g.money > 5000) this.invest(hold);
       if (this.opts.walls && siegeSoon && g.money > 1500) this.ring();
     }
     if (g.money > 900 && !siegeSoon && !this.saving) this.expand();
+    if (g.siege >= 10 && g.money > 4000 && !this.saving) this.widen();
   }
 
   /** Joins one stretch of road that has buildings on it but no way to the city hall. */
@@ -86,17 +101,24 @@ export class Bot {
     for (const i of best.slice(0, 5)) if (g.focusAt(g.cx[i], g.cz[i]) === null) return;
   }
 
+  /** Buys what it can study. True while it is putting money aside for the next thing, which it only dares after an easy siege. */
+  private study(): boolean {
+    const g = this.g;
+    if (this.saving) return false;
+    for (const t of TECHS) if (!g.techs.has(t.id) && t.cost < g.money - 1500) g.research(t.id);
+    return !this.opts.weak && (g.report?.lost ?? 0) < 25 && TECHS.some((t) => g.techProblem(t.id).startsWith('Needs $'));
+  }
+
   /** Research first, then better towers, then the push on the hive. */
-  private invest() {
+  private invest(hold: boolean) {
     const g = this.g, spare = () => g.money - 1500;
     if (g.marchProblem().startsWith('Research')) g.research('expedition');
     if (this.saving && !g.marchProblem().startsWith('Research')) {
       if (g.claims) for (const s of [HIVE_SECTOR + SECTORS, HIVE_SECTOR - 1]) if (!g.claim(s)) break;
     }
-    for (const t of TECHS) if (!this.saving && t.cost < spare()) g.research(t.id);
     // Even out the levels, cheapest first, with power to spare.
     const towers = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 }).map((s) => s!).sort((a, b) => a.level - b.level);
-    for (const s of towers) if (g.supply > g.demandPower + 8 && g.towerCost(s) < spare() - (this.saving ? 12000 : 0)) g.improve(s);
+    for (const s of this.opts.weak ? towers.slice(0, 2) : hold ? [] : towers) if (g.supply > g.demandPower + 8 && g.towerCost(s) < spare() - (this.saving ? 12000 : 0)) g.improve(s);
     if (!g.locked('depot') && !g.structs.some((s) => s?.kind === 'depot') && spare() > 800) this.place('depot', hx + 6, hz - 2, 16);
     if (g.claims && spare() > 3000) for (const s of [HIVE_SECTOR + SECTORS, HIVE_SECTOR - 1]) if (!g.claim(s)) break;
     if (!g.marchProblem()) g.march();
@@ -135,6 +157,14 @@ export class Bot {
     build(g, 'zoneWork', hx + 5, z - 2, hx + 14, z + 2);
   }
 
+  /** Landmarks want avenues, so the main streets are widened one at a time. */
+  private widen() {
+    const g = this.g, rows = [2, -4, 8, -9, 13, -14, 18];
+    const dz = rows.find((r) => { for (let x = hx - 14; x <= hx + 14; x++) if (g.road[(hz + r) * N + x] === 1) return true; return false; });
+    if (dz === undefined) return;
+    for (let x = hx - 14; x <= hx + 14; x++) if (g.road[(hz + dz) * N + x] === 1) build(g, 'avenue', x, hz + dz);
+  }
+
   private place(tool: Tool, x: number, z: number, reach: number): boolean {
     for (let d = 0; d < reach; d++)
       for (let dx = -d; dx <= d; dx++)
@@ -146,18 +176,21 @@ export class Bot {
     return false;
   }
 
-  /** A second prong was announced: put a few towers where it will arrive. */
+  /** Any trail with few towers on it gets more, such as one from fresh blight or an announced second prong. */
   private guardFlank() {
-    const g = this.g;
-    if (g.omen?.id !== 'prongs') return;
-    const route = g.routes().at(-1)!, i = route[Math.max(0, route.length - 8)], x = i % N, z = Math.floor(i / N);
-    const near = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - x, s.z - z) < 7).length;
-    for (let k = near; k < 6 && g.money > 2000; k++) if (!this.place(k % 2 ? 'arc' : 'gun', x, z, 8)) break;
+    const g = this.g, enough = Math.min(12, 2 + Math.floor(g.siege / 2));
+    for (const route of g.routes()) {
+      const i = route[Math.max(0, route.length - 8)], x = i % N, z = Math.floor(i / N);
+      const near = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - x, s.z - z) < 9).length;
+      for (let k = near; k < enough && g.money > 1200; k++) if (!this.place(g.locked('mortar') ? 'gun' : (['gun', 'arc', 'mortar'] as const)[k % 3], x, z, 9)) break;
+    }
   }
 
-  private guardRoute(tool: Tool, n: number): boolean {
-    const routes = this.g.routes(), route = routes[n % routes.length];
-    const i = route[Math.max(0, route.length - 6)];
+  /** Puts a tower where the horde will arrive, on whichever trail is covered least. */
+  private guardRoute(tool: Tool): boolean {
+    const g = this.g, ends = g.routes().map((r) => r[Math.max(0, r.length - 6)]);
+    const cover = (i: number) => g.structs.reduce((n, s) => n + (s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - (i % N), s.z - Math.floor(i / N)) < 9 ? s.level : 0), 0);
+    const i = ends.reduce((a, b) => (cover(b) < cover(a) ? b : a));
     return this.place(tool, i % N, Math.floor(i / N), 14);
   }
 
@@ -171,29 +204,34 @@ export class Bot {
 }
 
 export function play(
-  seed: number, sieges: number, opts: { defend: boolean; walls: boolean }, log?: (s: string) => void,
+  seed: number, sieges: number, opts: Style, log?: (s: string) => void,
 ) {
   const g = new Sim(seed), bot = new Bot(g, opts);
   let seen = 0, day = -1, second = 0, walls = 0;
   while (!g.over && !g.won && g.siege < sieges && g.time < 40000) {
     g.tick();
-    for (const e of g.events) if (e.k === 'lost' && (e.kind === 'wall' || e.kind === 'gate')) walls++;
+    for (const e of g.events) {
+      if (e.k === 'lost' && (e.kind === 'wall' || e.kind === 'gate')) walls++;
+      if (opts.weak && e.k === 'msg' && e.tone === 'bad') log?.(`   ! ${e.text}`);
+    }
     g.events.length = 0;
-    if (g.attacking && opts.defend && Math.floor(g.time) !== second) {
+    if (g.attacking && opts.defend && !opts.weak && Math.floor(g.time) !== second) {
       second = Math.floor(g.time);
       bot.fight();
     }
     const d = Math.floor(g.time / DAY);
     if (d !== day && !g.attacking && g.siege === seen) {
       day = d;
-      bot.day();
+      if (!opts.weak || d % 3 === 0) bot.day();
     }
     if (g.siege !== seen) {
       seen = g.siege;
       const r = g.report!;
+      const kept = (k: string) => g.structs.filter((s) => s?.kind === k).map((s) => s!), shops = kept('shop'), towers = [...kept('gun'), ...kept('arc'), ...kept('mortar')];
+      const mean = (n: number[]) => (n.reduce((a, b) => a + b, 0) / Math.max(1, n.length)).toFixed(2);
       log?.(
         `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff}` +
-          ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)}`,
+          ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)} towers ${towers.length}x${mean(towers.map((s) => s.level))} top ${[...kept('home'), ...shops, ...kept('work')].filter((s) => s.level === 4).length} trade ${mean(shops.map((s) => g.trade(s)))}`,
       );
       walls = 0;
     }

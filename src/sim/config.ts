@@ -64,27 +64,36 @@ export const ROAD_CAPACITY = [1, 380, 1300];
 export const AVENUE_COST = 24;
 
 /** Each tower level adds this much. */
-export const TOWER_UP = { damage: 0.6, range: 0.7, power: 0.5, hp: 0.4, cost: 1.4 };
+export const TOWER_UP = { damage: 0.6, range: 0.7, power: 0.5, hp: 0.4, cost: 1.4, upkeep: 0.35 };
 export const MAX_TOWER = 5;
 /** Sieges survived before towers may reach each level. */
-export const TOWER_WAVE = [0, 0, 1, 8, 16, 28];
+export const TOWER_WAVE = [0, 0, 1, 6, 12, 20];
 
 export const ROAD_COST = 8;
 export const BRIDGE_COST = 40;
 export const ZONE_COST = 4;
 export const ZONE_REACH = 2; // tiles from a road that zones and services may sit
 
-// Indexed by building level 1..3 (index 0 unused)
-export const PEOPLE = [0, 5, 12, 28];
-export const SHOP_JOBS = [0, 4, 9, 20];
-export const WORK_JOBS = [0, 6, 12, 20];
-export const ZONE_POWER = [0, 0.25, 0.6, 1.4];
-/** City population needed before buildings may reach level 2 and 3. */
-export const LEVEL_PEOPLE = [0, 250, 900];
-export const TAX = { home: 0.34, shop: 0.6, work: 0.52 }; // per occupied person or job, per day
+// Indexed by building level 1..4 (index 0 unused). Level 4 is a landmark.
+export const PEOPLE = [0, 5, 12, 28, 50];
+export const SHOP_JOBS = [0, 4, 9, 20, 34];
+export const WORK_JOBS = [0, 6, 12, 20, 34];
+export const ZONE_POWER = [0, 0.25, 0.6, 1.4, 3.4];
+/** City population needed before buildings may reach level 2, 3 and 4. */
+export const LEVEL_PEOPLE = [0, 250, 900, 2400];
+export const MAX_ZONED = 4;
+/** What a landmark asks for: this many sieges survived, clean air and a lit shop within so many road tiles for homes. */
+export const LANDMARK = { siege: 10, waste: 0.15, shop: 10, chance: 0.35 };
+/** Pollution that stops homes growing to level 2 and 3. */
+export const HOME_WASTE = 0.35;
+/** How a shop's pay follows its shoppers: full pay at this many per job, within these limits. */
+export const TRADE = { perJob: 1.1, least: 0.4, most: 1.25 };
+/** Shoppers walk past a full shop, up to this many road tiles further. */
+export const SHOP_DETOUR = 8;
+export const TAX = { home: 0.34, shop: 0.75, work: 0.52 }; // per occupied person or job, per day
 
 /** Running a big city costs more per head, so income flattens out instead of snowballing. */
-export const CROWD = 4500;
+export const CROWD = 4400;
 
 export const CREATURE = {
   hp: 20,
@@ -103,8 +112,9 @@ export const BREEDS = [
   { name: 'Breaker', hp: 28, speed: 0.6, dps: 16, gun: 1, arc: 1, mortar: 1 },
   { name: 'Grounded', hp: 1, speed: 1, dps: 1, gun: 1, arc: 0.4, mortar: 1 },
 ];
-export const BREAKER_FROM = 10; // first siege that brings breakers
-export const BREAKER_EVERY = 300; // one per this many creatures
+export const BREAKER_FROM = 7; // first siege that brings breakers
+export const BREAKER_EVERY = 150; // one per this many creatures
+export const LAST_STAND = 2; // times the usual breakers in the siege before the city breaks out
 /** Sieges before the hive adapts at full speed. Early on there are few defences to choose from. */
 export const SLOW_LEARNER = 10;
 export const MAX_BRED = 0.85; // most of a horde that can be specially bred
@@ -129,12 +139,31 @@ export const TECHS: TechDef[] = [
   { id: 'optics', name: 'Rangefinders', age: 1, wave: 12, cost: 5500, text: 'All towers see 15% further' },
   { id: 'filters', name: 'Filters', age: 1, wave: 9, cost: 5000, text: 'Industry and coal make half the waste' },
   { id: 'crews', name: 'Repair crews', age: 1, wave: 14, cost: 6000, text: 'Buildings are repaired during sieges too' },
-  { id: 'turbines', name: 'Tall turbines', age: 1, wave: 17, cost: 9000, text: 'Turbines make 60% more power' },
-  { id: 'coils', name: 'Forked coils', age: 1, wave: 20, cost: 14000, text: 'Arc towers hit twice as many creatures' },
-  { id: 'powder', name: 'Heavy powder', age: 1, wave: 22, cost: 14000, text: 'Mortar blasts are 30% wider' },
-  { id: 'concrete', name: 'Reinforced concrete', age: 1, wave: 27, cost: 18000, text: 'Walls and gates are twice as strong again' },
-  { id: 'expedition', name: 'Expedition force', age: 2, wave: 33, cost: 8000, text: 'Lets you march on the Maw from a neighbouring sector' },
+  { id: 'turbines', name: 'Tall turbines', age: 1, wave: 17, cost: 8000, text: 'Turbines make 60% more power' },
+  { id: 'coils', name: 'Forked coils', age: 1, wave: 20, cost: 10000, text: 'Arc towers hit twice as many creatures' },
+  { id: 'powder', name: 'Heavy powder', age: 1, wave: 22, cost: 10000, text: 'Mortar blasts are 30% wider' },
+  { id: 'concrete', name: 'Reinforced concrete', age: 1, wave: 27, cost: 12000, text: 'Walls and gates are twice as strong again' },
+  { id: 'expedition', name: 'Expedition force', age: 2, wave: 39, cost: 6000, text: 'Lets you march on the Maw from a neighbouring sector' },
 ];
+
+export type CharterId = 'garden' | 'foundry' | 'market' | 'arsenal' | 'streets' | 'grids' | 'highrise' | 'militia';
+export interface Charter { id: CharterId; name: string; text: string }
+/** One permanent choice of two after each of these sieges. */
+export const CHARTERS: { siege: number; pair: [Charter, Charter] }[] = [
+  { siege: 5, pair: [
+    { id: 'garden', name: 'Garden city', text: 'Homes put up with four times as much pollution' },
+    { id: 'foundry', name: 'Foundry', text: 'Industry earns 25% more, and makes 25% more waste' }] },
+  { siege: 10, pair: [
+    { id: 'market', name: 'Market town', text: 'Shops earn 20% more' },
+    { id: 'arsenal', name: 'Arsenal', text: 'All towers fire 10% faster, and ammo reaches them 30% faster' }] },
+  { siege: 15, pair: [
+    { id: 'streets', name: 'Wide streets', text: 'Streets and avenues carry 40% more' },
+    { id: 'grids', name: 'Local grids', text: 'Turbines make 70% more power, with no waste to feed the hive' }] },
+  { siege: 20, pair: [
+    { id: 'highrise', name: 'High rises', text: 'Homes of level 3 and 4 hold 20% more people, and a crowded city costs less to run' },
+    { id: 'militia', name: 'Militia', text: 'Walls and gates are 40% stronger, and towers 30% stronger' }] },
+];
+export const CHARTER = { garden: 4, foundry: 1.25, market: 1.2, arsenal: 1.3, arsenalHaste: 1.1, streets: 1.4, grids: 1.7, highrise: 1.2, highriseCrowd: 1.15, militia: 1.4, militiaTowers: 1.3 };
 
 export type PolicyId = 'curfew' | 'conscription' | 'rationing';
 export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
@@ -159,9 +188,9 @@ export const BLIGHT_EVERY = 5;
 export const BIG_EVERY = 5;
 export const BIG_SIZE = 1.3;
 
-export const MARCH_COST = 6000;
+export const MARCH_COST = 5000;
 export const HIVE_HEARTS = 5;
-export const HEART_HP = 36000;
+export const HEART_HP = 45000;
 /** Tiles around the hive's heart where nothing can be built. */
 export const HEART_ROOM = 6;
 /** Towers further from the heart than this cannot hurt it, whatever their range. */
@@ -181,16 +210,20 @@ export const HEART_HIT = { gun: 1, arc: 3, mortar: 6 } as const;
 // Movement costs for the flow field. Roads are cheap, which is what makes the horde follow them.
 export const PATH = { road: 10, avenue: 8, grass: 24, forest: 42, ford: 45, wallBase: 60, wallPerHp: 0.8, climb: 50 };
 
-export const FIRST_SIEGE_DAYS = 8;
+/** Quiet days before the first siege, before the second, and before all the rest. */
+export const FIRST_SIEGE_DAYS = 7;
+export const SECOND_GAP_DAYS = 8.5;
 export const SIEGE_GAP_DAYS = 10;
 export const SIEGE_TIMEOUT = 220; // seconds before the last few creatures slink home
 export const STRAGGLERS = 0.1; // if more of the horde than this is left by then, it makes for the hall instead
 export const RUSH_TIME = 120; // seconds that last rush may take, so a siege always ends
+/** How much tougher creatures get with each siege survived: from, to, step. */
+const TOUGH = [[0, 3, 0.23], [3, 12, 0.53], [12, BREAKOUT, 0.1], [BREAKOUT, 99, 0.02]];
 /** Health of the whole horde, in multiples of CREATURE.hp. It toughens fast at first, and slowly once numbers do the work. */
 export const siegeHealth = (survived: number) =>
-  1 + 0.23 * Math.min(survived, 10) + 0.06 * Math.max(0, Math.min(survived, BREAKOUT) - 10) + 0.02 * Math.max(0, survived - BREAKOUT);
+  TOUGH.reduce((hp, [from, to, step]) => hp + step * Math.max(0, Math.min(survived, to) - from), 1);
 /** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently once the city breaks out. */
-export const HORDE = { first: 34, young: 1.24, youngUntil: 12, grown: 1.062, old: 1.025 };
+export const HORDE = { first: 34, young: 1.24, youngUntil: 12, grown: 1.062, old: 1.01 };
 export const siegeBase = (n: number) =>
   Math.round(HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
     * Math.pow(HORDE.grown, Math.max(0, Math.min(n, BREAKOUT) - HORDE.youngUntil))
@@ -231,9 +264,11 @@ export const DEBT_HASTE = 0.7; // how fast unpaid crews fire
 /** Emergency money after a siege for a town that is broke and losing more. */
 export const RELIEF = { below: 500, base: 1500, perSiege: 100, every: 3 };
 /** Paid for a siege with nothing lost, and the bonus for calling it with this share of the wait still to go. */
-export const CLEAN_PAY = { perSiege: 400, most: 5000, early: 0.25, earlyShare: 0.4 };
+export const CLEAN_PAY = { perSiege: 300, most: 3000, early: 0.25, earlyShare: 0.4 };
 /** Share of what a tower's upgrades cost that rebuilding it at the same level costs. */
 export const REBUILD_UPGRADES = 0.5;
+/** Losing this many buildings in one siege earns a plain warning. */
+export const WARN_LOST = 12;
 export const RATION_LOSS = 0.12;
 /** Trips that cannot be made at all count as this many times slower than an empty road. */
 export const CUT_OFF_DELAY = 4;
@@ -245,10 +280,10 @@ export interface Omen { id: OmenId; name: string; text: string; size: number }
 export const OMENS: Omen[] = [
   { id: 'stampede', name: 'Stampede', text: 'Most of it will be runners, too fast for mortars. Guns and arcs stop them.', size: 0.8 },
   { id: 'iron', name: 'Iron tide', text: 'Most of it will be shellbacks, which shrug off guns. Bring arcs and mortars.', size: 0.8 },
-  { id: 'beasts', name: 'Siege beasts', text: 'A smaller horde with four times the breakers. Focus fire brings them down.', size: 0.6 },
-  { id: 'prongs', name: 'Two-pronged', text: 'Half of it will come from another edge of the map. Check both pink trails.', size: 0.85 },
+  { id: 'beasts', name: 'Siege beasts', text: 'A smaller horde with three times the breakers. Focus fire brings them down.', size: 0.6 },
+  { id: 'prongs', name: 'Two-pronged', text: 'Half of it will come from another edge of the map. Check both pink trails.', size: 0.7 },
 ];
 export const OMEN_FROM = 6; // then two in every five sieges: 6, 8, 11, 13, 16, 18...
 export const STAMPEDE = 0.7; // share of runners
 export const IRON = 0.6; // share of shellbacks
-export const BEASTS = 4; // times the usual breakers
+export const BEASTS = 3; // times the usual breakers

@@ -1,4 +1,4 @@
-import { inside } from '../sim/config';
+import { N, inside } from '../sim/config';
 import type { Tool } from '../sim/sim';
 import type { Host, UI } from './ui';
 
@@ -21,10 +21,22 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
     const p = rig().pick(x, y);
     return p && inside(Math.floor(p.x), Math.floor(p.z)) ? [Math.floor(p.x), Math.floor(p.z)] : null;
   };
+  /** Roads should meet. An end that stops a tile or two short of a street, which is easily done with a thumb, is moved onto it. */
+  const snap = (t: [number, number]): [number, number] => {
+    const { sim } = host, far = rig().span > 34 ? 2 : 1;
+    if ((ui.tool !== 'road' && ui.tool !== 'avenue') || sim.road[t[1] * N + t[0]]) return t;
+    let best = t, near = far + 0.5;
+    for (let z = t[1] - far; z <= t[1] + far; z++)
+      for (let x = t[0] - far; x <= t[0] + far; x++) {
+        const d = Math.hypot(x - t[0], z - t[1]);
+        if (inside(x, z) && sim.road[z * N + x] && d < near) { near = d; best = [x, z]; }
+      }
+    return best;
+  };
   const planTo = (x: number, y: number) => {
     const end = tile(x, y);
     if (!ui.tool || !start?.tile || !end) return null;
-    return host.sim.plan(ui.tool, ...(single() ? end : start.tile), ...end);
+    return host.sim.plan(ui.tool, ...(single() ? end : snap(start.tile)), ...snap(end));
   };
   const preview = (x: number, y: number) => {
     const p = planTo(x, y);

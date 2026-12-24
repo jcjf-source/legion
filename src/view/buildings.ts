@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { N, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
-import type { Sim, Struct } from '../sim/sim';
+import type { Sim, SimEvent, Struct } from '../sim/sim';
 import { dress } from './env';
 import type { LightField } from './lightfield';
 import { COLORS as C, LOOKS, SINGLE_MODELS, makeModels } from './models';
@@ -14,15 +14,38 @@ const TABLE = `const float KINDS[${SURFACE_TABLE.length * 5}] = float[](${SURFAC
 export function litMaterial() {
   return dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
     key: 'lit',
-    vertHead: `attribute float glow, lit, surf; varying float vGlow; flat varying vec4 vSurf; flat varying float vMetal; ${TABLE}`,
-    vert: 'vGlow = glow * lit; int kind = int(surf + 0.5) * 5; vSurf = vec4(KINDS[kind], KINDS[kind + 1], KINDS[kind + 2], KINDS[kind + 3]); vMetal = KINDS[kind + 4];',
-    fragHead: 'varying float vGlow; flat varying vec4 vSurf; flat varying float vMetal;',
+    vertHead: `attribute float glow, lit, surf; varying float vGlow; flat varying vec4 vSurf; flat varying vec3 vMade; ${TABLE}`,
+    // `lit` carries two things: tens are eighths of the building's health gone, the rest is whether it has power.
+    vert: 'float hurt = floor(lit * 0.1 + 0.001); vGlow = glow * (lit - hurt * 10.0); int kind = int(surf + 0.5) * 5; vSurf = vec4(KINDS[kind], KINDS[kind + 1], KINDS[kind + 2], KINDS[kind + 3]); vMade = vec3(KINDS[kind + 4], hurt * 0.125, glow);',
+    fragHead: 'varying float vGlow; flat varying vec4 vSurf; flat varying vec3 vMade;',
     frag: /* glsl */ `
       rough = vSurf.w;
-      metal = vMetal;
-      if (vGlow > 0.0) {
+      metal = vMade.x;
+      float hurt = vMade.y, along = dot(vW.xz, vec2(face.z, -face.x));
+      if (metal > 1.5) {
+        // A whole wall of windows worked out here. Each cell is a room with a light of its own.
+        vec2 at = vec2(along - dot(floor(vW.xz) + 0.5, vec2(face.z, -face.x)), vW.y) * (vMade.z < 1.5 ? vec2(9.0, 5.0) : vMade.z < 2.5 ? vec2(8.0, 3.6) : vec2(5.0, 4.6)) + vec2(0.5, 0.0);
+        vec2 wide = vMade.z < 1.5 ? vec2(0.27, 0.33) : vMade.z < 2.5 ? vec2(0.45, 0.4) : vec2(0.485, 0.27);
+        vec2 w = fwidth(at) * 0.75 + 0.001, off = abs(fract(at) - 0.5), in2 = 1.0 - smoothstep(wide - w, wide + w, off);
+        // Windows too small to draw blend into their average, so distant towers never sparkle.
+        float blur = smoothstep(0.25, 0.7, max(w.x, w.y)), pane = mix(in2.x * in2.y, wide.x * wide.y * 4.0, blur);
+        vec2 cell = floor(at);
+        float own = fract(sin(dot(cell + floor(vW.xz) * 3.0 + face.xz * 5.0, vec2(12.9898, 78.233))) * 4375.85), whole = step(hurt * 0.9, fract(own * 17.3));
+        float home = mix(smoothstep(0.48, 0.56, own) * (0.35 + own), 0.5, blur) * min(vGlow, vMade.z) / vMade.z * whole;
+        vec3 look = reflect(normalize(vW - cameraPosition), face);
+        look.y += 0.55;
+        // Tinted glass: the sky slides over the whole wall in broad streaks, and only a blind here and there breaks it.
+        vec3 dye = mix(vec3(0.45, 0.62, 0.72), diffuseColor.rgb / (max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b)) + 0.05), step(1.5, vMade.z) * step(vMade.z, 2.5));
+        float sweep = 0.16 + 0.75 * smoothstep(0.35, 0.72, texture2D(uNoise, vec2(along * 0.12 + vW.y * 0.09, vW.y * 0.05 - along * 0.05) + floor(vW.xz) * 0.37).b);
+        vec3 glass = skyAt(normalize(look), 0.05) * dye * sweep * (0.8 + 0.3 * fract(own * 7.1) + 0.5 * step(0.9, fract(own * 3.7)) * (1.0 - blur)) * (1.0 - uNight * 0.75) * mix(0.25, 1.0, whole);
+        totalEmissiveRadiance += pane * (glass + mix(vec3(1.0, 0.56, 0.2), vec3(0.75, 0.85, 1.0), step(0.86, own) * (1.0 - blur)) * home * uNight * 1.6);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03, 0.06, 0.08), pane);
+        rough = mix(vSurf.w, 0.12, pane);
+        metal = 0.0;
+      } else if (vGlow > 0.0) {
         // Glass mirrors the sky by day and shows a lit room at night.
         rough = 0.07;
+        float held = step(hurt * 0.8, fract(vGlow * 57.3));
         bent += (texture2D(uNoise, vW.xz * 0.35 + vW.y * 0.3).rgb - 0.5) * 0.05;
         diffuseColor.rgb *= 0.5;
         #ifdef FINE
@@ -32,15 +55,15 @@ export function litMaterial() {
         #else
           float room = 1.0;
         #endif
-        totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 2.1 * room;
+        totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 2.1 * room * held;
         vec3 look = reflect(normalize(vW - cameraPosition), normalize(bent));
         // Seen from above, real panes mostly mirror the street. Tipping them up a little shows more sky.
         look.y += 0.7;
         // No two panes sit quite flat, and blinds are drawn in some, so each window has its own look.
         float own = fract(vGlow * 91.7), streak = texture2D(uNoise, vec2(dot(vW.xz, vec2(face.z, -face.x)) + vW.y * 0.7, own) * 0.9).g;
         float shine = (0.16 + 0.5 * own * own) * (0.35 + 1.3 * smoothstep(0.35, 0.7, streak));
-        totalEmissiveRadiance += skyAt(normalize(look), 0.05) * shine * (1.0 - uNight * 0.8);
-      } else if (vGlow == 0.0) {
+        totalEmissiveRadiance += skyAt(normalize(look), 0.05) * shine * (1.0 - uNight * 0.8) * (0.3 + 0.7 * held);
+      } else if (vMade.z >= 0.0) {
         float flatTop = smoothstep(0.97, 0.99, face.y);
         vec4 grime = texture2D(uNoise, vec2(dot(vW.xz, vec2(face.z, -face.x)) * 0.4, vW.y * 0.09) + 0.3 * floor(vW.xz));
         float worn = mix(0.8 + 0.4 * grime.g, 0.74 + 0.52 * texture2D(uNoise, vW.xz * 0.7).b, flatTop);
@@ -57,7 +80,18 @@ export function litMaterial() {
         diffuseColor.rgb *= 1.0 + flatTop * 0.18;
         mirror = uWet * flatTop * 0.3;
       }
-      else if (vGlow < 0.0) totalEmissiveRadiance += diffuseColor.rgb * -vGlow * (0.25 + uNight * 1.9);`,
+      else totalEmissiveRadiance += diffuseColor.rgb * -vGlow * (0.25 + uNight * 1.9);
+      if (hurt > 0.0) {
+        // Soot licks upwards from where it burned, plaster cracks, and the worst of it still glows.
+        vec4 burn = texture2D(uNoise, vec2(along * 0.33, vW.y * 0.14) + vW.xz * 0.21);
+        float black = smoothstep(1.0 - hurt * 1.25, 1.35 - hurt * 1.25, burn.r * 0.75 + burn.b * 0.4) * 0.9;
+        float crack = (1.0 - smoothstep(0.0, 0.022, abs(texture2D(uNoise, vec2(along + vW.x * 0.3, vW.y) * 0.42).g - 0.5))) * smoothstep(0.1, 0.35, hurt);
+        diffuseColor.rgb *= (1.0 - black) * (1.0 - crack * 0.75) + 0.035 * black;
+        rough = mix(rough, 0.95, black);
+        metal *= 1.0 - black;
+        totalEmissiveRadiance *= 1.0 - black * 0.85;
+        totalEmissiveRadiance += vec3(1.0, 0.2, 0.03) * crack * black * smoothstep(0.55, 0.9, hurt) * (0.12 + 1.1 * uNight);
+      }`,
   });
 }
 
@@ -128,6 +162,11 @@ class Batch {
   }
   /** Stretches one entry upwards, which is all a rising building does. */
   raise(i: number, tall: number) { this.all[i * 20 + 5] = tall; }
+  /** Changes how lit, how damaged and what colour one entry is. */
+  mark(i: number, tint: THREE.Color, lit: number) {
+    tint.toArray(this.all, i * 20 + 16);
+    this.all[i * 20 + 19] = lit;
+  }
   /** Copies the visible part of the list across. */
   end(seen: (x: number, z: number) => boolean) {
     if (this.n > this.cap) this.reserve(Math.max(this.n, this.cap * 2));
@@ -192,7 +231,7 @@ export class Buildings {
   constructor(private sim: Sim, private lights: LightField, private sees: (x: number, z: number, margin: number, y?: number) => boolean) {
     const mat = litMaterial();
     for (const [name, geo] of Object.entries(this.models)) {
-      if (/^(pine|oak|birch|car)/.test(name)) continue;
+      if (/^(pine|oak|birch|car|ruin|rubble|walker)/.test(name)) continue;
       this.batches[name] = new Batch(name === 'nest' || name === 'spire' ? this.scenery : this.group, geo, mat);
     }
     this.roads = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshStandardMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), {
@@ -228,12 +267,15 @@ export class Buildings {
     for (const g of this.shapes) g?.dispose();
   }
 
-  carGeometry() { return this.models.car; }
+  /** A model that something else draws. */
+  model(name: 'car' | 'ruin' | 'rubble' | 'walker') { return this.models[name]; }
 
   refresh(now: number) {
     const { sim } = this;
     for (const b of Object.values(this.batches)) b.begin();
     this.rising.length = 0;
+    this.parts.clear();
+    this.marks.clear();
     for (const s of sim.structs) {
       if (!s) continue;
       if (!this.born.has(s.id)) this.born.set(s.id, this.first ? -10 : now);
@@ -279,7 +321,40 @@ export class Buildings {
   /** Adds a part of a building, and remembers it if the building is new. */
   private put(b: Batch, m: THREE.Matrix4, tint: THREE.Color, lit: number) {
     if (this.bornNow > -10) this.rising.push({ b, at: b.n, full: m.elements[5], born: this.bornNow });
-    b.add(m, tint, lit);
+    const list = this.parts.get(this.now);
+    if (list) list.push({ b, at: b.n, lit }); else this.parts.set(this.now, [{ b, at: b.n, lit }]);
+    b.add(m, tint, lit + this.hurt * 10);
+  }
+
+  /** Where each building's parts sit in the batches, so damage can be shown without redoing the town. */
+  private parts = new Map<number, { b: Batch; at: number; lit: number }[]>();
+  private marks = new Map<number, number>();
+  private now = 0;
+  private hurt = 0;
+  private wounds = (s: Struct) => (s.hp >= s.max ? 0 : Math.min(8, Math.ceil((1 - s.hp / s.max) * 8)));
+
+  /** Repaints the buildings whose health has changed noticeably since they were last drawn. */
+  weather() {
+    const touched = new Set<Batch>();
+    for (const s of this.sim.structs) {
+      if (!s) continue;
+      const w = this.wounds(s);
+      if (w === this.marks.get(s.id)) continue;
+      this.marks.set(s.id, w);
+      this.shade(s);
+      for (const p of this.parts.get(s.id) ?? []) { p.b.mark(p.at, this.tint, p.lit + w * 10); touched.add(p.b); }
+    }
+    for (const b of touched) b.end(this.seen);
+  }
+
+  /** Works out a building's colour: dim without power, dull when hurt, and no two alike. */
+  private shade(s: Struct) {
+    const zoned = s.kind === 'home' || s.kind === 'shop' || s.kind === 'work', d = (s.power > 0 || s.kind === 'wall' || s.kind === 'gate' ? 1 : 0.62) * (0.75 + 0.25 * Math.min(1, s.hp / s.max));
+    this.tint.setScalar(d);
+    if (!zoned) return;
+    // A street of the same design still differs in shade and warmth from door to door.
+    const a = hash01(s.x * 37 + s.z * 91), b = hash01(s.x * 59 + s.z * 23) - 0.5;
+    this.tint.setRGB(d * (0.86 + a * 0.24 + b * 0.16), d * (0.88 + a * 0.22), d * (0.88 + a * 0.22 - b * 0.22));
   }
 
   /** Street lamps, plus the glow that every other light source throws on the ground at night. */
@@ -331,15 +406,14 @@ export class Buildings {
 
   private addStruct(s: Struct) {
     const x = s.x + s.size / 2, z = s.z + s.size / 2;
-    const hurt = s.hp / s.max;
-    const dark = (s.power > 0 || s.kind === 'wall' || s.kind === 'gate' ? 1 : 0.62) * (hurt < 1 ? 0.45 + 0.55 * hurt : 1);
-    this.tint.setRGB(dark, dark * (hurt < 0.6 ? 0.92 : 1), dark * (hurt < 0.6 ? 0.88 : 1));
+    this.now = s.id;
+    this.hurt = this.wounds(s);
+    this.marks.set(s.id, this.hurt);
+    this.shade(s);
     const lit = s.power > 0 ? 1 : 0, r = hash01(s.x * 131 + s.z * 17);
     if (s.kind === 'home' || s.kind === 'shop' || s.kind === 'work') {
-      const v = 0.88 + hash01(s.x * 37 + s.z * 91) * 0.2;
-      this.tint.multiplyScalar(v);
       // Same plans, but no two streets share a skyline.
-      const tall = s.level > 1 ? 0.8 + hash01(s.x * 71 + s.z * 193) * 0.5 : 1;
+      const tall = this.stretch(s);
       this.put(this.batches[`${s.kind}${s.level}${Math.floor(r * LOOKS)}`], place(x, 0.01, z, this.facing(s), 1, tall), this.tint, lit);
       return;
     }
@@ -353,6 +427,12 @@ export class Buildings {
     if (s.kind === 'gun' || s.kind === 'arc' || s.kind === 'mortar')
       for (let n = 1; n < s.level; n++) this.put(this.batches.band, place(x, (n - 1) * 0.2 - (s.kind === 'mortar' ? 0.2 : 0), z, 0, s.kind === 'mortar' ? 1.25 : 1, 1), this.tint, 0);
     for (const name of SINGLE_MODELS[s.kind] ?? []) this.put(this.batches[name], place(x, 0.01, z), this.tint, lit);
+  }
+
+  /** How far a design is stretched upwards. Landmarks already differ, and look wrong pulled about. */
+  private stretch(s: Struct) {
+    const r = hash01(s.x * 71 + s.z * 193);
+    return s.level > 3 ? (s.kind === 'work' ? 0.85 : 0.76) + r * 0.2 : s.level > 1 ? 0.8 + r * 0.5 : 1;
   }
 
   private addWall(s: Struct, x: number, z: number) {
@@ -554,7 +634,7 @@ export class Buildings {
       if (!g.boundingBox) g.computeBoundingBox();
       return g.boundingBox!.max.y;
     };
-    if (zoned) return top(`${s.kind}${s.level}${Math.floor(hash01(s.x * 131 + s.z * 17) * LOOKS)}`) * (s.level > 1 ? 0.8 + hash01(s.x * 71 + s.z * 193) * 0.5 : 1);
+    if (zoned) return top(`${s.kind}${s.level}${Math.floor(hash01(s.x * 131 + s.z * 17) * LOOKS)}`) * this.stretch(s);
     const parts = [...(SINGLE_MODELS[s.kind] ?? [s.kind]), ...(s.kind === 'gun' ? ['gunhead'] : s.kind === 'mortar' ? ['mortarhead'] : [])];
     return Math.max(0.3, ...parts.map(top));
   }
@@ -566,6 +646,12 @@ export class Buildings {
     this.detail = detail;
   }
 
+  /** When each tower last fired, by tile, so its barrel can jump back. */
+  private fired = new Map<number, number>();
+  recoil(events: SimEvent[], time: number) {
+    for (const e of events) if (e.k === 'shot' || e.k === 'shell') this.fired.set(idx(e.x | 0, e.z | 0), time);
+  }
+
   /** Parts that move every frame: blades and gun heads. */
   animate(time: number, show: boolean) {
     const blades = this.batches.blades, gun = this.batches.gunhead, mortar = this.batches.mortarhead;
@@ -575,11 +661,12 @@ export class Buildings {
         if (!s) continue;
         const x = s.x + 0.5, z = s.z + 0.5, d = s.power > 0 ? 1 : 0.55;
         this.tint.setRGB(d, d, d);
+        const kick = Math.max(0, 1 - (time - (this.fired.get(idx(s.x, s.z)) ?? -9)) * (s.kind === 'gun' ? 9 : 2.5)) ** 2;
         if (s.kind === 'turbine') {
           mat4.makeRotationZ(-time * 1.8 + s.id).setPosition(x, 2.19, z + 0.2);
           blades.add(mat4, this.white, 0);
-        } else if (s.kind === 'gun') gun.add(place(x, 0.01, z, s.aim), this.tint, s.power > 0 ? 1 : 0);
-        else if (s.kind === 'mortar') mortar.add(place(x, 0.01, z, s.aim), this.tint, 0);
+        } else if (s.kind === 'gun') gun.add(place(x - Math.sin(s.aim) * kick * 0.14, 0.01, z - Math.cos(s.aim) * kick * 0.14, s.aim), this.tint, (s.power > 0 ? 1 : 0) + this.wounds(s) * 10);
+        else if (s.kind === 'mortar') mortar.add(place(x - Math.sin(s.aim) * kick * 0.1, 0.01 - kick * 0.2, z - Math.cos(s.aim) * kick * 0.1, s.aim), this.tint, this.wounds(s) * 10);
       }
     blades.end(this.seen); gun.end(this.seen); mortar.end(this.seen);
   }

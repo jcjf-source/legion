@@ -185,11 +185,11 @@ export class HordeView {
           // Shellbacks are humped, runners slim, and breakers tower over everything.
           float climber = step(0.5, look.y) * step(look.y, 1.5), shelled = step(1.5, look.y) * step(look.y, 2.5);
           float runner = step(2.5, look.y) * step(look.y, 3.5), breaker = step(3.5, look.y) * step(look.y, 4.5);
-          // Grounded ones hug the floor under broad copper plates.
+          // Grounded ones hug the floor under broad plates of green copper.
           float copper = step(4.5, look.y);
-          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.3, 0.05) + runner * vec2(-0.3, 0.2) + copper * vec2(0.18, 0.08);
-          p.y *= 1.0 + shelled * 0.45 + breaker * 0.25 - copper * 0.24;
-          float s = uScale * (0.85 + look.x * 0.4) * (1.0 + breaker * 2.4 / max(1.0, uScale * 0.7) - runner * 0.12);
+          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.34, 0.05) + runner * vec2(-0.34, 0.3) + copper * vec2(0.42, 0.16);
+          p.y *= 1.0 + shelled * 0.6 + breaker * 0.25 - copper * 0.32 + climber * 0.18;
+          float s = uScale * (0.85 + look.x * 0.4) * (1.0 + breaker * 2.4 / max(1.0, uScale * 0.7) - runner * 0.12 + copper * 0.16);
           float c = cos(where.w), n = sin(where.w);
           mat3 r = mat3(c, 0.0, -n, 0.0, 1.0, 0.0, n, 0.0, c);
           vec3 w = r * p * s + where.xyz;
@@ -200,10 +200,14 @@ export class HordeView {
           base = mix(base, color * 0.5 + vec3(0.13, 0.22, 0.28), shelled * body);
           base = mix(base, color * 0.5 + vec3(0.6, 0.12, 0.03), runner * body);
           base = mix(base, color + vec3(0.16, 0.0, 0.03), breaker * body);
-          base = mix(base, color * 0.35 + vec3(0.17, 0.07, 0.02), copper * body);
+          base = mix(base, color * 0.35 + vec3(0.04, 0.16, 0.12), copper * body);
+          // From play distance a crowd is only backs, so each kind wears its own colour there, paler or darker
+          // than its neighbours as well as a different hue.
+          vec3 mark = vec3(0.5, 0.05, 0.3) + climber * vec3(0.42, 0.46, 0.04) + shelled * vec3(-0.36, 0.2, 0.34) + runner * vec3(0.48, 0.08, -0.28) + breaker * vec3(0.14, 0.0, 0.0) + copper * vec3(-0.32, 0.8, 0.22);
+          base = mix(base, mark * (0.55 + 0.9 * smoothstep(0.12, 0.42, position.y)), body * (0.22 + 0.45 * smoothstep(1.08, 1.7, uScale)) * smoothstep(0.08, 0.3, position.y));
           base = tone(base);
           vec3 hot = mix(mix(mix(vec3(1.0, 0.09, 0.3), vec3(1.0, 0.55, 0.08), climber), vec3(0.15, 0.7, 1.0), shelled), vec3(1.0, 0.25, 0.03), runner);
-          hot = mix(hot, vec3(1.0, 0.5, 0.05), copper);
+          hot = mix(hot, vec3(0.15, 1.0, 0.5), copper);
           vBase = base; vHot = hot; vW = w; vN = nn; vO = p; vON = normal; vGlow = glow; vTurn = vec2(c, n);
           vec4 m = viewMatrix * vec4(w, 1.0);
           vD = -m.z;
@@ -217,6 +221,7 @@ export class HordeView {
         void main() {
           vec3 n = normalize(vN), eye = normalize(cameraPosition - vW), base = vBase;
           float body = 1.0 - min(vGlow, 1.0), rough = 0.4;
+
           if (uFine > 0.5) {
             // Scales follow the body as it turns.
             vec3 own = normalize(vON), bent = own;
@@ -228,6 +233,8 @@ export class HordeView {
           if (!gl_FrontFacing) n = -n;
           float shade = cloudShade(vW.xz), sun = max(0.0, dot(n, uSunDir)), low = smoothstep(0.0, 0.3, vO.y) * 0.65 + 0.35;
           vec3 lamp = lampLight(vec3(vW.x, 0.1, vW.z));
+          // Under a searchlight or a blast they should brighten, not bleach.
+          lamp /= 1.0 + dot(lamp, vec3(0.45));
           vec3 c = base * (uSkyCol * (0.7 + 0.3 * n.y) * low + uSunCol * step3(sun * shade) + lamp * (0.8 + 0.4 * n.y));
           float fres = 0.05 + 0.95 * pow(1.0 - max(dot(n, eye), 0.0), 5.0);
           if (uFine > 0.5) {

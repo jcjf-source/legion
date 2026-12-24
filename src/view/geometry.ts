@@ -80,6 +80,39 @@ export class Shape {
     return this.quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], top, glow);
   }
 
+  /**
+   * A block whose windows are drawn by the shader, so hundreds of them cost no more than the plain walls.
+   * `kind` is 1 for windows set in masonry, 2 for a curtain of glass, 3 for ribbons that run right round.
+   */
+  facade(x: number, y: number, z: number, w: number, h: number, d: number, color: number, top: number, kind: 1 | 2 | 3) {
+    const x0 = x - w / 2, x1 = x + w / 2, z0 = z - d / 2, z1 = z + d / 2, y1 = y + h;
+    this.made('facade', () => this.quad([x0, y, z1], [x1, y, z1], [x1, y1, z1], [x0, y1, z1], color, kind).quad([x1, y, z0], [x0, y, z0], [x0, y1, z0], [x1, y1, z0], color, kind)
+      .quad([x1, y, z1], [x1, y, z0], [x1, y1, z0], [x1, y1, z1], color, kind).quad([x0, y, z0], [x0, y, z1], [x0, y1, z1], [x0, y1, z0], color, kind));
+    return this.quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], top);
+  }
+
+  /** The same, round or tapered. */
+  drum(x: number, y: number, z: number, r0: number, r1: number, h: number, n: number, color: number, kind: 1 | 2 | 3) {
+    return this.made('facade', () => {
+      for (let i = 0; i < n; i++) {
+        const p = (k: number, r: number, yy: number) => { const a = (k / n) * 6.28318; return [x + Math.sin(a) * r, yy, z + Math.cos(a) * r]; };
+        this.quad(p(i, r0, y), p(i + 1, r0, y), p(i + 1, r1, y + h), p(i, r1, y + h), color, kind);
+      }
+    });
+  }
+
+  /** Everything added inside `draw` is turned about the middle by this angle. */
+  turned(angle: number, draw: (s: this) => void) {
+    const from = this.pos.length, c = Math.cos(angle), n = Math.sin(angle);
+    draw(this);
+    for (let i = from; i < this.pos.length; i += 3) {
+      const x = this.pos[i], z = this.pos[i + 2];
+      this.pos[i] = x * c + z * n;
+      this.pos[i + 2] = z * c - x * n;
+    }
+    return this;
+  }
+
   /** Pitched roof with its ridge along x. */
   roof(x: number, y: number, z: number, w: number, h: number, d: number, color: number, gable: number) {
     const x0 = x - w / 2, x1 = x + w / 2, z0 = z - d / 2, z1 = z + d / 2, t = y + h;

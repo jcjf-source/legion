@@ -6,6 +6,9 @@ import { GLSL, dress, env } from './env';
 import { COLORS as C } from './models';
 import { release } from './geometry';
 
+/** How far inside the water's edge a spot is, below nothing on land. Noise breaks up the line. */
+const BANK = 'float bank(vec2 g, float near) { return near - 0.655 - (texture2D(uNoise, g * 0.085).r - 0.5) * 0.09 - (texture2D(uNoise, g * 0.27).g - 0.5) * 0.05; }';
+
 export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
 
 /** The land itself, plus a see-through sheet draped over it for sector colours, overlays and the horde's mass. */
@@ -17,7 +20,8 @@ export class Ground {
   private splat = tex(N, THREE.RGBAFormat, THREE.LinearFilter);
   /** Where grass may stand. */
   free = tex(N, THREE.RedFormat, THREE.NearestFilter);
-  private wet = tex(N, THREE.RedFormat, THREE.LinearFilter);
+  /** Twice as fine as the map: nearness to water, share of ford, and how far out from the bank it is. */
+  private wet = tex(N * 2, THREE.RGBAFormat, THREE.LinearFilter);
   private map = tex(N, THREE.RGBAFormat, THREE.NearestFilter);
   private over = tex(N, THREE.RGBAFormat, THREE.NearestFilter);
   private mass = tex(N, THREE.RedFormat, THREE.LinearFilter);
@@ -33,6 +37,8 @@ export class Ground {
     const geo = this.makeLand();
     this.land = new THREE.Mesh(geo, dress(new THREE.MeshStandardMaterial(), {
       key: 'land',
+      uniforms: { uShore: { value: this.wet } },
+      fragHead: `uniform sampler2D uShore; ${BANK}`,
       frag: /* glsl */ `
         vec2 g = vW.xz;
         vec4 sp = texture2D(uSplat, g / ${N}.0);
@@ -50,20 +56,33 @@ export class Ground {
         grass = mix(grass, dirt, smoothstep(0.7, 0.82, mid.a + (fine.g - 0.5) * 0.3) * 0.6);
         vec3 sand = mix(vec3(0.56, 0.44, 0.25), vec3(0.36, 0.28, 0.17), smoothstep(-0.02, -0.25, vW.y)) * (0.8 + 0.4 * fine.r);
         vec3 c = mix(grass, sand, smoothstep(0.25, 0.6, sp.g + (mid.r - 0.5) * 0.45));
-        c = mix(c, vec3(0.03, 0.1, 0.12), smoothstep(-0.2, -0.6, vW.y));
-        float rock = smoothstep(0.1, 0.5, vW.y);
+        // Sand darkens where waves have reached it, and sinks into green-brown further out.
+        float damp = 0.0;
+        if (sp.g > 0.01) damp = smoothstep(-0.16, -0.03, bank(g, texture2D(uShore, g / ${N}.0).r)) * smoothstep(0.3, 0.05, vW.y);
+        c *= 1.0 - 0.48 * damp;
+        c = mix(c, vec3(0.05, 0.1, 0.09), smoothstep(-0.2, -0.6, vW.y));
+        // Most ground is neither rock, blight nor wet, so it skips the work for all three.
+        float rock = smoothstep(0.1, 0.5, vW.y), snow = 0.0;
+        if (rock > 0.0) {
         float layer = texture2D(uNoise, vec2(vW.y * 0.23, broad.r * 0.3)).r;
-        vec3 stone = mix(vec3(0.2, 0.17, 0.16), vec3(0.42, 0.36, 0.31), layer) * (0.75 + 0.5 * fine.g);
-        stone = mix(stone, vec3(0.13, 0.2, 0.06), smoothstep(0.72, 0.95, up) * (1.0 - smoothstep(1.5, 3.5, vW.y)) * 0.8);
-        float snow = smoothstep(3.6, 5.2, vW.y + (mid.r - 0.5) * 2.4) * smoothstep(0.35, 0.6, up);
+        // Beds of rock, pale on the ledges and dark on the drops, with scree at the foot.
+        vec3 stone = mix(vec3(0.17, 0.15, 0.155), vec3(0.43, 0.38, 0.33), layer * 0.65 + 0.35 * smoothstep(0.35, 0.65, texture2D(uNoise, vec2(vW.y * 0.55, broad.g * 0.6)).b)) * (0.7 + 0.6 * fine.g);
+        stone *= mix(0.62, 1.18, smoothstep(0.35, 0.8, up));
+        stone = mix(stone, vec3(0.34, 0.29, 0.22) * (0.7 + 0.6 * fine.r), (1.0 - smoothstep(0.4, 1.3, vW.y + mid.g * 0.6)) * 0.7);
+        stone = mix(stone, vec3(0.11, 0.18, 0.05) * (0.6 + 0.8 * fine.b), smoothstep(0.55, 0.85, up + (mid.b - 0.5) * 0.5) * (1.0 - smoothstep(1.2, 3.2, vW.y)) * 0.85);
+        snow = smoothstep(3.6, 5.2, vW.y + (mid.r - 0.5) * 2.4) * smoothstep(0.35, 0.6, up);
         c = mix(c, mix(stone, vec3(0.86, 0.9, 0.98), snow), rock);
+        }
         float sick = smoothstep(0.2, 0.75, sp.b + (mid.r - 0.5) * 0.5);
-        c = mix(c, mix(vec3(0.055, 0.02, 0.06), vec3(0.13, 0.045, 0.1), fine.b), sick * 0.96);
-        float vein = pow(1.0 - abs(mid.g * 2.0 - 1.0), 14.0) + pow(1.0 - abs(texture2D(uNoise, g * 0.13).r * 2.0 - 1.0), 18.0) * 0.6;
+        if (sick > 0.0) {
+        c = mix(c, mix(vec3(0.09, 0.035, 0.1), vec3(0.21, 0.08, 0.18), fine.b), sick * 0.96);
+        // A few thick roots of light rather than a net of thin ones, so creatures still stand out on it.
+        float vein = smoothstep(0.86, 0.99, 1.0 - abs(texture2D(uNoise, g * 0.031).g * 2.0 - 1.0)) * smoothstep(0.35, 0.6, broad.b);
         float beat = 0.55 + 0.45 * sin(uTime * 1.7 - length(g - floor(g / ${SECTOR}.0) * ${SECTOR}.0 - ${SECTOR / 2}.0) * 0.45);
-        // Puddles gather in the hollows of open ground.
-        mirror = uWet * 0.85 * smoothstep(0.64, 0.7, texture2D(uNoise, g * 0.09).a + (fine.r - 0.5) * 0.06) * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.1, 0.4, sp.r)) * smoothstep(-0.1, 0.0, vW.y);
         totalEmissiveRadiance += vec3(1.0, 0.1, 0.42) * vein * sick * beat * (0.3 + uNight * 0.75);
+        }
+        // Puddles gather in the hollows of open ground.
+        if (uWet > 0.0) mirror = uWet * 0.85 * smoothstep(0.64, 0.7, texture2D(uNoise, g * 0.09).a + (fine.r - 0.5) * 0.06) * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.1, 0.4, sp.r)) * smoothstep(-0.1, 0.0, vW.y);
         // Dry yellow patches would turn acid once a smooth style brightens them, so nudge those to a clean green.
         c = mix(c, vec3(0.2, 0.36, 0.1) * (0.75 + 0.5 * broad.r), uFlat * 0.75 * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.25, 0.6, sp.g)) * smoothstep(-0.1, 0.0, vW.y));
         #ifdef FINE
@@ -71,23 +90,26 @@ export class Ground {
           float grain = t.x;
           if (rock > 0.01) {
             vec3 crag = face;
-            vec2 k = wrap(8.0, 0.33, 1.5, vW, face, crag), k2 = wrap(8.0, 1.1, 0.7, vW, face, crag);
+            // Cut into facets, like everything else in this world, over a finer grain.
+            crag = normalize(mix(face, normalize(cross(dFdx(vW), dFdy(vW))), 0.7));
+            vec2 k = wrap(8.0, 0.27, 0.8, vW, face, crag), k2 = wrap(8.0, 0.9, 0.6, vW, face, crag);
             bent = mix(bent, crag, rock * (1.0 - snow * 0.6));
-            grain = mix(grain, mix(k.x * k2.x * 1.1, 1.0, snow * 0.8), rock);
+            grain = mix(grain, mix(mix(1.0, k.x * k2.x * 1.1, 0.75), 1.0, snow * 0.8), rock);
           }
           if (sick > 0.02) {
             vec3 hide = face;
-            vec2 k = skin(9.0, 0.45, 1.4, vW, vec3(0.0, 1.0, 0.0), hide);
+            vec2 k = skin(9.0, 0.3, 0.55, vW, vec3(0.0, 1.0, 0.0), hide);
             bent = mix(bent, hide, sick);
-            grain = mix(grain, k.x, sick);
+            grain = mix(grain, 0.5 + 0.5 * k.x, sick);
           }
           c *= mix(grain, 1.0, uFlat);
         #endif
-        rough = mix(mix(0.96, 0.82, rock), 0.45, sick);
+        rough = mix(mix(0.96, 0.82, rock), 0.94, sick);
         rough = mix(rough, 0.5, snow * rock);
         // Wet sand by the water's edge
-        rough = mix(rough, 0.25, smoothstep(0.02, -0.12, vW.y));
-        rough = mix(rough, 0.06, mirror);
+        rough = mix(rough, 0.3, damp);
+        // Only once a puddle is whole does it turn glossy, or its rim would catch the moon and show as an outline.
+        rough = mix(rough, 0.06, smoothstep(0.45, 0.8, mirror));
         bent = mix(bent, face, smoothstep(0.0, 0.3, mirror));
         diffuseColor.rgb = c;`,
     }));
@@ -146,29 +168,36 @@ export class Ground {
         vertexShader: 'varying vec3 vW; varying float vD; void main() { vW = position; vec4 m = viewMatrix * vec4(position, 1.0); vD = -m.z; gl_Position = projectionMatrix * m; }',
         fragmentShader: /* glsl */ `
           ${GLSL}
-          uniform sampler2D uShore; varying vec3 vW; varying float vD;
+          uniform sampler2D uShore; ${BANK} varying vec3 vW; varying float vD;
           void main() {
             vec2 g = vW.xz;
-            float deep = texture2D(uShore, g / ${N}.0).r;
-            if (deep < 0.02) discard;
+            vec4 lie = texture2D(uShore, g / ${N}.0);
+            float in2 = bank(g, lie.r);
+            if (in2 < 0.0) discard;
+            float deep = smoothstep(0.0, 0.3, in2) * (0.35 + 0.65 * smoothstep(0.5, 0.95, lie.b)) * (1.0 - lie.g * 0.85);
             vec2 a = texture2D(uNoise, g * 0.05 + vec2(0.0, uTime * 0.022)).rg - 0.5;
             vec2 b = texture2D(uNoise, g * 0.17 + vec2(uTime * 0.02, -uTime * 0.03)).ba - 0.5;
-            vec3 n = normalize(vec3((a.x + b.x) * 0.55, 1.0, (a.y + b.y) * 0.55));
+            vec2 f = texture2D(uNoise, g * 0.62 + vec2(uTime * 0.03, uTime * 0.045)).gr - 0.5;
+            vec3 n = normalize(vec3((a.x + b.x) * 0.45 + f.x * 0.16, 1.0, (a.y + b.y) * 0.45 + f.y * 0.16));
             vec3 v = normalize(cameraPosition - vW);
             float facing = max(dot(n, v), 0.0), fres = 0.04 + 0.96 * pow(1.0 - facing, 4.0);
             float shade = cloudShade(g);
-            vec3 body = mix(vec3(0.07, 0.36, 0.36), vec3(0.012, 0.09, 0.16), smoothstep(0.35, 0.95, deep));
-            vec3 c = body * (uSkyCol * 1.2 + uSunCol * max(uSunDir.y, 0.0) * shade * 0.9);
-            c += uSkyCol * fres * 1.4;
+            vec3 body = mix(vec3(0.1, 0.25, 0.21), vec3(0.018, 0.075, 0.095), smoothstep(0.05, 0.9, deep + a.x * 0.35));
+            vec3 c = body * (uSkyCol * 1.1 + uSunCol * max(uSunDir.y, 0.0) * shade * 0.9);
+            c += skyAt(reflect(-v, n), 0.12) * (fres * 1.1 + 0.05);
             float glint = pow(max(dot(reflect(-v, normalize(n + vec3(b.y, 0.0, b.x) * 0.5)), uSunDir), 0.0), 110.0);
             c += uSunCol * glint * mix(5.0, 1.1, uNight) * shade;
             vec3 lamps = lampLight(vec3(g.x, 0.0, g.y) + vec3(n.x, 0.0, n.z) * 2.5);
             c += lamps * (body * 2.0 + 0.16 + pow(facing, 3.0) * 0.12);
             float line = texture2D(uNoise, g * 0.24 + uTime * 0.012).b;
-            float swash = sin(deep * 26.0 - uTime * 1.3 + line * 5.0) * 0.5 + 0.5;
-            float foam = smoothstep(0.62, 0.3, deep + line * 0.24) * smoothstep(0.45, 0.8, swash * 0.7 + line * 0.45);
-            c = mix(c, (uSkyCol + uSunCol * shade * 0.8) * 0.85 + lamps, foam * 0.75);
-            gl_FragColor = vec4(withFog(c, vD), mix(0.55, 0.94, smoothstep(0.2, 0.7, deep)) + foam * 0.2);
+            // A ragged lip where water meets sand, and slow lines of surf rolling in behind it.
+            float swash = sin(in2 * 58.0 + uTime * 0.9 + line * 9.0) * 0.5 + 0.5;
+            float foam = smoothstep(0.045, 0.005, in2 - line * 0.03) * smoothstep(0.25, 0.5, line) * 0.9;
+            foam += smoothstep(0.24, 0.03, in2) * smoothstep(0.62, 0.95, swash) * smoothstep(0.42, 0.62, texture2D(uNoise, g * 0.4 - uTime * 0.01).r) * 0.75;
+            foam += lie.g * smoothstep(0.56, 0.68, texture2D(uNoise, g * vec2(0.5, 0.16) + vec2(0.0, uTime * 0.07)).a) * 0.45;
+            foam = min(foam, 1.0);
+            c = mix(c, (uSkyCol + uSunCol * shade * 0.8) * 0.8 + lamps, foam * 0.75);
+            gl_FragColor = vec4(withFog(c, vD), smoothstep(0.0, 0.02, in2) * min(1.0, mix(0.42, 0.95, smoothstep(0.02, 0.6, deep)) + foam * 0.4));
           }`,
       }),
     );
@@ -237,10 +266,12 @@ export class Ground {
         // Only corners fully inside rock rise, so every buildable tile stays flat.
         if (rock === n) {
           const d = this.rockDepth(x, z);
-          h[z * W + x] = 0.7 + r * 1.3 + d * (0.75 + r * 0.9);
+          // Ridges run through the range, so peaks line up into crests with gullies between them.
+          const crest = 1 - Math.abs(2 * ((Math.sin(x * 0.31 + Math.sin(z * 0.23) * 1.7) + Math.sin(z * 0.37 - x * 0.12)) * 0.25 + 0.5) - 1);
+          h[z * W + x] = 0.6 + r * 1.1 + d * (0.35 + r * 0.7 + crest * 1.1);
         }
         else if (wet && wet + ford === n) h[z * W + x] = ford ? -0.2 : -0.6;
-        else if (ford === n) h[z * W + x] = -0.12;
+        else if (ford === n) h[z * W + x] = -0.17;
       }
     const shift = this.smoothShore(W);
     // Smooth slopes: the rock texture supplies the rough edges.
@@ -369,14 +400,38 @@ export class Ground {
 
   /** Sand and water never change, so they are painted once. */
   private paintShore() {
-    const t = this.sim.terrain, d = this.splat.image.data as Uint8Array, w = this.wet.image.data as Uint8Array;
+    const t = this.sim.terrain, d = this.splat.image.data as Uint8Array;
     for (let z = 0; z < N; z++)
       for (let x = 0; x < N; x++) {
         const i = idx(x, z), k = t[i];
         d[i * 4 + 1] = k === T.Water || k === T.Ford || this.nearWater(x, z) ? 255 : 0;
-        w[i] = k === T.Water ? 255 : k === T.Ford ? 110 : 0;
       }
+    this.surveyWater();
     this.wet.needsUpdate = true;
+  }
+
+  /** Blurs the squares of water into soft shapes, so banks can curve. */
+  private surveyWater() {
+    const t = this.sim.terrain, W = N * 2, out = this.wet.image.data as Uint8Array;
+    const soften = (of: (k: number) => number, wide: number, ch: number) => {
+      const R = Math.ceil(wide * 2.5), k = Array.from({ length: R * 2 + 1 }, (_, i) => Math.exp(-((i - R) ** 2) / (2 * wide * wide))), sum = k.reduce((a, b) => a + b);
+      let a = new Float32Array(W * W), b = new Float32Array(W * W);
+      for (let z = 0; z < W; z++) for (let x = 0; x < W; x++) a[z * W + x] = of(t[idx(x >> 1, z >> 1)]);
+      for (const step of [1, W]) {
+        for (let z = 0; z < W; z++)
+          for (let x = 0; x < W; x++) {
+            const i = z * W + x, at = step === 1 ? x : z;
+            let v = 0;
+            for (let q = -R; q <= R; q++) v += k[q + R] * a[i + (Math.min(W - 1, Math.max(0, at + q)) - at) * step];
+            b[i] = v / sum;
+          }
+        [a, b] = [b, a];
+      }
+      for (let i = 0; i < W * W; i++) out[i * 4 + ch] = a[i] * 255;
+    };
+    soften((k) => +(k === T.Water || k === T.Ford), 1.6, 0);
+    soften((k) => +(k === T.Ford), 1.6, 1);
+    soften((k) => +(k === T.Water), 4.5, 2);
   }
 
   /** Works out how sick the land is around each nest. Only when one appears or dies does every tile need painting again. */

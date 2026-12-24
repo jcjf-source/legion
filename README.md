@@ -28,12 +28,15 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **The horde follows roads** because they are the quickest ground. The red line shows its likely route.
 - **Traffic is real.** People travel to work and shops, and goods and ammunition share the same roads. Jams cost income and starve towers. Avenues carry over three times as much, but the horde is quicker on them.
 - **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
-- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Arcs breed grounded creatures that ignore most of the current. Spread the work and it learns nothing. Huge breakers join from the tenth siege.
+- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Arcs breed grounded creatures that ignore most of the current. Spread the work and it learns nothing. Huge breakers join from the seventh siege.
 - **Tap the horde during a siege** to mark a spot. Towers in reach fire much faster at it for six seconds.
 - **Some sieges are special**, such as a stampede or an attack from two sides. The siege bar warns you one siege ahead.
 - **You start with one sector** and hold it for 25 sieges. New towers, research and tower levels open as sieges pass. After that you can claim a neighbouring sector every few sieges.
 - **Killing the hive ends the game.** Reach a sector next to the Maw, research the expedition and march. Then build towers close enough to break the hive's five hearts, while it fights back harder with each one lost.
 - **The flag button** holds research, city policies and the march on the Maw.
+- **A big city grows landmarks.** After the tenth siege, a city of 2,400 people can grow its best-placed buildings to a fourth level.
+- **Shops live on passing trade.** Spread them where many people can reach them by road.
+- **Charters** are lasting choices between two bonuses, offered after certain sieges.
 - **Waste feeds the hive.** Industry and coal make the next siege bigger.
 - **Sectors** are claimed with outposts. The hive claims them too, and then attacks from there.
 

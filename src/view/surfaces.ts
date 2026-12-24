@@ -4,7 +4,7 @@ import { hash01 } from '../sim/rng';
 const SIZE = 256;
 
 /** What a face is made of. The number is the texture layer, and picks how rough and how metallic it is. */
-export const SURFACE = { plaster: 0, brick: 1, concrete: 2, tile: 3, metal: 4, gravel: 5, stone: 6, soil: 7, rock: 8, shell: 9, tarmac: 10, leaf: 11, curtain: 12, wood: 13 } as const;
+export const SURFACE = { plaster: 0, brick: 1, concrete: 2, tile: 3, metal: 4, gravel: 5, stone: 6, soil: 7, rock: 8, shell: 9, tarmac: 10, leaf: 11, curtain: 12, wood: 13, facade: 14 } as const;
 const LAYERS = 12;
 
 /** Per surface: texture layer, repeats per map tile, bumpiness, roughness, metalness. Read by the building shader. */
@@ -12,6 +12,8 @@ export const SURFACE_TABLE: [number, number, number, number, number][] = [
   [0, 1.7, 0.55, 0.86, 0], [1, 1.9, 1.1, 0.82, 0], [2, 1.3, 0.8, 0.78, 0], [3, 2.6, 1.3, 0.6, 0], [4, 2.0, 0.8, 0.42, 0.85],
   [5, 2.2, 1.0, 0.95, 0], [6, 1.25, 1.35, 0.84, 0], [7, 1.2, 1.0, 0.95, 0], [8, 0.8, 1.2, 0.85, 0], [9, 1.6, 1.3, 0.28, 0.1],
   [10, 1.6, 0.7, 0.88, 0], [11, 1.8, 1.1, 0.62, 0], [4, 1.1, 0.35, 0.2, 0.7], [0, 2.4, 0.9, 0.75, 0],
+  // Walls whose windows the shader draws. Metalness above 1.5 is how it knows them.
+  [2, 1.3, 0.5, 0.6, 2],
 ];
 
 /** Repeating smooth noise with `cells` bumps across. */
