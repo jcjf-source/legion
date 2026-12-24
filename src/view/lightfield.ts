@@ -41,8 +41,9 @@ export class LightField {
   }
 
   private put(m: THREE.Points, i: number, x: number, z: number, r: number, c: number[], k: number) {
-    (m.geometry.getAttribute('position').array as Float32Array).set([x, z, r], i * 3);
-    (m.geometry.getAttribute('color').array as Float32Array).set([c[0] * k, c[1] * k, c[2] * k], i * 3);
+    const at = m.geometry.getAttribute('position').array, col = m.geometry.getAttribute('color').array, o = i * 3;
+    at[o] = x; at[o + 1] = z; at[o + 2] = r;
+    col[o] = c[0] * k; col[o + 1] = c[1] * k; col[o + 2] = c[2] * k;
   }
 
   /** Lamps and other lights that stay put and only show at night. */
@@ -59,13 +60,18 @@ export class LightField {
 
   private finish(p: THREE.Points, n: number) {
     p.geometry.setDrawRange(0, n);
-    p.geometry.getAttribute('position').needsUpdate = true;
-    p.geometry.getAttribute('color').needsUpdate = true;
+    p.visible = n > 0;
+    if (!n) return;
+    for (const a of [p.geometry.getAttribute('position'), p.geometry.getAttribute('color')] as THREE.BufferAttribute[]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, n * 3);
+      a.needsUpdate = true;
+    }
   }
 
   render(r: THREE.WebGLRenderer) {
     this.finish(this.flash, this.flashCount);
-    this.still.visible = env.uNight.value > 0.01;
+    this.still.visible = this.stillCount > 0 && env.uNight.value > 0.01;
     this.flashCount = 0;
     const clear = r.getClearColor(new THREE.Color()), alpha = r.getClearAlpha();
     r.setRenderTarget(this.target);

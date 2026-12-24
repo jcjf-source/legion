@@ -28,15 +28,23 @@ function noise(cells: number, seed: number) {
 
 /** Repeating cells: distance to the nearest point, to the next nearest, and a number for the cell. */
 function cells(n: number, seed: number) {
+  // Every cell's point and number are worked out once, not for every pixel around it.
+  const px = new Float64Array(n * n), py = new Float64Array(n * n), ids = new Float64Array(n * n);
+  for (let k = 0; k < n * n; k++) {
+    px[k] = 0.8 * hash01(k * 3 + seed);
+    py[k] = 0.8 * hash01(k * 3 + 1 + seed);
+    ids[k] = hash01(k + seed * 31);
+  }
   return (u: number, v: number): [number, number, number] => {
     const x = (u - Math.floor(u)) * n, y = (v - Math.floor(v)) * n, cx = x | 0, cy = y | 0;
     let a = 9, b = 9, id = 0;
-    for (let j = -1; j <= 1; j++)
+    for (let j = -1; j <= 1; j++) {
+      const row = ((cy + j + n) % n) * n;
       for (let i = -1; i <= 1; i++) {
-        const k = ((cy + j + n) % n) * n + ((cx + i + n) % n);
-        const d = Math.hypot(cx + i + 0.1 + 0.8 * hash01(k * 3 + seed) - x, cy + j + 0.1 + 0.8 * hash01(k * 3 + 1 + seed) - y);
-        if (d < a) { b = a; a = d; id = hash01(k + seed * 31); } else if (d < b) b = d;
+        const k = row + ((cx + i + n) % n), dx = cx + i + 0.1 + px[k] - x, dy = cy + j + 0.1 + py[k] - y, d = Math.sqrt(dx * dx + dy * dy);
+        if (d < a) { b = a; a = d; id = ids[k]; } else if (d < b) b = d;
       }
+    }
     return [a, b, id];
   };
 }
@@ -121,7 +129,7 @@ export function surfaceTexture(): THREE.DataArrayTexture {
     for (let y = 0; y < SIZE; y++)
       for (let x = 0; x < SIZE; x++) {
         const dx = h[y * SIZE + ((x - 1) & m)] - h[y * SIZE + ((x + 1) & m)], dy = h[((y - 1) & m) * SIZE + x] - h[((y + 1) & m) * SIZE + x];
-        const k = 3.2, l = Math.hypot(dx * k, dy * k, 1), o = base + (y * SIZE + x) * 4;
+        const k = 3.2, l = Math.sqrt(dx * k * dx * k + dy * k * dy * k + 1), o = base + (y * SIZE + x) * 4;
         d[o] = 127.5 + (dx * k * 127) / l;
         d[o + 1] = 127.5 + (dy * k * 127) / l;
       }

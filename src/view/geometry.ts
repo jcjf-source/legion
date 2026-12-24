@@ -4,6 +4,16 @@ import { SURFACE } from './surfaces';
 
 const tmp = new THREE.Color();
 
+/** Frees everything a branch of the scene holds on the graphics card, apart from textures. */
+export function release(branch: THREE.Object3D) {
+  branch.traverse((o) => {
+    if (!(o instanceof THREE.Mesh)) return;
+    o.geometry.dispose();
+    for (const m of [o.material].flat()) m.dispose();
+    if (o instanceof THREE.InstancedMesh) o.dispose();
+  });
+}
+
 type Surface = keyof typeof SURFACE;
 /** What each paint colour is usually painted on. Anything not listed is plaster. */
 const MADE_OF: Partial<Record<Surface, number[]>> = {

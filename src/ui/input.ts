@@ -1,5 +1,8 @@
 import { inside } from '../sim/config';
+import type { Tool } from '../sim/sim';
 import type { Host, UI } from './ui';
+
+const DRAG = new Set<Tool>(['road', 'avenue', 'zoneHome', 'zoneShop', 'zoneWork', 'wall', 'clear']);
 
 /**
  * One finger moves the map, or draws when a tool is in hand. Two fingers always move, zoom and turn.
@@ -8,7 +11,9 @@ import type { Host, UI } from './ui';
 export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
   const fingers = new Map<number, { x: number; y: number }>();
   let start: { x: number; y: number; tile: [number, number] | null } | null = null;
-  let drawing = false, moved = false, turning = false;
+  let drawing = false, moved = false, turning = false, since = 0;
+  /** Towers and plants go down one at a time, so a quick swipe with one in hand still moves the map. */
+  const single = () => ui.tool !== null && !DRAG.has(ui.tool);
   const keys = new Set<string>();
   const rig = () => host.world.rig;
 
@@ -19,7 +24,7 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
   const planTo = (x: number, y: number) => {
     const end = tile(x, y);
     if (!ui.tool || !start?.tile || !end) return null;
-    return host.sim.plan(ui.tool, ...start.tile, ...end);
+    return host.sim.plan(ui.tool, ...(single() ? end : start.tile), ...end);
   };
   const preview = (x: number, y: number) => {
     const p = planTo(x, y);
@@ -38,6 +43,7 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
     if (fingers.size === 1) {
       start = { x: e.clientX, y: e.clientY, tile: tile(e.clientX, e.clientY) };
       moved = false;
+      since = performance.now();
       turning = e.button === 1;
       drawing = ui.tool !== null && e.button === 0;
       if (drawing) preview(e.clientX, e.clientY);
@@ -58,7 +64,10 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
       return;
     }
     if (fingers.size === 1) {
-      if (!moved && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) moved = true;
+      if (!moved && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
+        moved = true;
+        if (drawing && single() && e.pointerType === 'touch' && performance.now() - since < 220) cancel();
+      }
       if (drawing) preview(e.clientX, e.clientY);
       else if (turning) rig().rotate((e.clientX - f.x) * 0.006);
       else if (moved) rig().drag(f.x, f.y, e.clientX, e.clientY);
@@ -91,12 +100,11 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
       cancel();
       if (p) {
         const why = host.sim.apply(p);
-        if (why) ui.say(why, 'bad');
-        else ui.refresh();
+        ui.built(why, p);
       }
     } else if (!moved && e.button === 0) {
       const t = tile(e.clientX, e.clientY);
-      if (t) ui.tap(...t);
+      if (t) ui.tap(...t, e.clientX, e.clientY);
     }
   };
   canvas.addEventListener('pointerup', up);
@@ -109,7 +117,7 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
 
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
-    if (e.key === ' ' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); ui.togglePause(); }
+    if (e.key === ' ' && !(e.target instanceof HTMLButtonElement) && !ui.busy) { e.preventDefault(); ui.togglePause(); }
     if (e.key === 'Escape') ui.closeTray();
     keys.add(e.key.toLowerCase());
   });

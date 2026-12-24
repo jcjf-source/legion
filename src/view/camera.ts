@@ -57,13 +57,25 @@ export class Rig {
     this.x = this.gx; this.z = this.gz; this.span = this.gs;
     this.moved = true;
   }
+  /** Where the view was before the sector map opened, and where the map put it. */
+  private back: { from: number[]; to: number[] } | null = null;
+
   setLevel(l: Level) {
+    const back = this.back;
+    // Only while the map is still where it opened. If the player has moved it, they have chosen a new spot.
+    const still = back && [this.gx, this.gz, this.gy, this.gs].every((v, i) => Math.abs(v - back.to[i]) < [3, 3, 0.2, 8][i]);
+    if (l !== 'sector') {
+      if (still) [this.gx, this.gz, this.gy] = back.from;
+      this.back = null;
+    }
+    const from = still ? back.from : [this.gx, this.gz, this.gy];
     this.goTo(this.gx, this.gz, l === 'street' ? 20 : l === 'district' ? 56 : this.maxSpan);
     if (l !== 'sector') return;
     // Square the map up to the screen, clear of the side buttons.
     const shift = ((1 - this.clearWidth) / 2) * (this.maxSpan / this.perSpan) * 2 * Math.tan((this.cam.fov * Math.PI) / 360) * this.cam.aspect;
     const yaw = Math.round(this.gy / (Math.PI / 2)) * (Math.PI / 2);
     this.goTo(N / 2 + Math.cos(yaw) * shift, N / 2 - Math.sin(yaw) * shift, this.maxSpan, yaw);
+    this.back = { from, to: [this.gx, this.gz, this.gy, this.gs] };
   }
 
   /** Moves so that the ground under screen point a ends up under screen point b. */
@@ -88,6 +100,9 @@ export class Rig {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw), k = this.span;
     this.goTo(this.gx + (dx * c + dz * s) * k, this.gz + (-dx * s + dz * c) * k);
   }
+  /** True while the view is still gliding to where it was sent. */
+  get moving() { return Math.abs(this.gx - this.x) + Math.abs(this.gz - this.z) + Math.abs(this.gs - this.span) + Math.abs(this.gy - this.yaw) > 0.02; }
+
   private snap() {
     this.x = this.gx; this.z = this.gz; this.span = this.gs; this.yaw = this.gy;
     this.place();
@@ -114,7 +129,16 @@ export class Rig {
     this.cam.far = dist * 5 + 60;
     this.cam.updateProjectionMatrix();
     this.cam.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(this.mat.multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse));
   }
+
+  private frustum = new THREE.Frustum();
+  private mat = new THREE.Matrix4();
+  /** Whether a spot is on screen, or within `margin` tiles of being so. */
+  sees = (x: number, z: number, margin: number, y = 0.5) => {
+    for (const p of this.frustum.planes) if (p.normal.x * x + p.normal.y * y + p.normal.z * z + p.constant < -margin) return false;
+    return true;
+  };
 
   get dist() { return this.span / this.perSpan; }
 

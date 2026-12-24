@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { N, SECTOR_DEFS, sectorCentre } from '../sim/config';
-import type { Plan, Sim } from '../sim/sim';
+import type { Plan, Sim, Struct } from '../sim/sim';
 import { Buildings } from './buildings';
 import { Rig, smooth } from './camera';
 import { Effects } from './effects';
@@ -23,6 +23,21 @@ const TIERS: Record<Quality, Tier> = {
   medium: { ratio: 1.3, samples: 2, grass: 0.5, shadow: 1024, nook: 0.85, mirror: true, rain: 0.7, mist: 0, air: 8, fine: true },
   low: { ratio: 1, samples: 0, grass: 0, shadow: 1024, nook: 0, mirror: false, rain: 0.4, mist: 0, air: 0, fine: false },
 };
+
+/** Fingers rather than a mouse: these chips pay far more for smooth edges and haze than for plain pixels. */
+const TOUCH = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+if (TOUCH) TIERS.high = { ...TIERS.high, samples: 2, air: 8 };
+
+/** What Auto moves through, best first. Fewer pixels come before fewer effects, because that shows least. */
+const RUNGS: { q: Quality; ratio: number }[] = [
+  { q: 'high', ratio: 2 }, { q: 'high', ratio: 1.7 }, { q: 'high', ratio: 1.4 }, { q: 'medium', ratio: 1.3 }, { q: 'low', ratio: 1 },
+];
+/** Milliseconds a frame: slower than SLOW steps down, quicker than EASY for long enough steps up. */
+const SLOW = 24, EASY = 18.5;
+/** Seconds: how long an average runs, and how long things must go well before trying a better look. */
+const WINDOW = 2, PATIENCE = 30;
+
+const FLARE_LIFE = 6;
 
 /** Everything that is drawn. It reads the simulation and never changes it. */
 export class World {
@@ -56,11 +71,28 @@ export class World {
   style: StyleId = 'cinematic';
   /** Steps down by itself on slow devices until the player picks a setting. */
   auto = true;
-  private slowFrames = 0;
+  private rung = 0;
+  private spent = 0;
+  private frames = 0;
+  private uneven = 0;
+  private quiet = 3;
+  private good = 0;
+  private wait = PATIENCE;
+  private triedUp = -1;
+  private rose = -1;
+  private locked = true;
+  /** Set while frames are being held back on purpose, so Auto does not mistake that for a slow device. */
+  resting = false;
+  private sinceBuild = 99;
+  /** Whether this frame rebuilt the town, and whether the last one did. Its cost shows in the next frame's time. */
+  private built = false;
+  private heavy = false;
+  private flare: THREE.Mesh;
+  private flareAt = { x: 0, z: 0, left: 0, age: 0, uLeft: { value: 0 }, uAge: { value: 0 } };
   private stats: Record<string, unknown> = {};
 
   constructor(private canvas: HTMLCanvasElement, private sim: Sim) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, powerPreference: 'high-performance', antialias: false, depth: false, stencil: false });
     this.renderer.info.autoReset = false;
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.shadowMap.enabled = true;
@@ -96,7 +128,24 @@ export class World {
     this.ring.renderOrder = 4;
     this.ring.visible = false;
 
-    this.scene.add(this.weather.group, this.content, this.route, this.ghost, this.ring);
+    this.flare = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
+      uniforms: { uLeft: this.flareAt.uLeft, uAge: this.flareAt.uAge }, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true,
+      vertexShader: 'varying vec2 vQ; void main() { vQ = position.xz * 1.25; gl_Position = projectionMatrix * modelViewMatrix * vec4(position * 1.25, 1.0); }',
+      fragmentShader: `uniform float uLeft, uAge; varying vec2 vQ;
+        void main() {
+          float d = length(vQ), beat = 0.72 + 0.28 * sin(uAge * 7.0), on = min(1.0, uAge * 5.0) * min(1.0, uLeft * 1.5);
+          // It lands wide and closes in on the spot.
+          float r = 1.0 + 0.22 * exp(-uAge * 7.0), rim = exp(-pow((d - r) * 26.0, 2.0)) * 2.4 + exp(-pow((d - r) * 7.0, 2.0)) * 0.55;
+          float turn = atan(vQ.y, vQ.x) + uAge * 0.5, dash = 0.45 + 0.55 * smoothstep(-0.3, 0.1, sin(turn * 8.0));
+          float wave = fract(uAge * 0.8), ripple = exp(-pow((d - (1.0 - wave)) * 16.0, 2.0)) * wave * (1.0 - wave) * 1.6;
+          float k = (rim * dash * beat + ripple + 0.1 * smoothstep(1.0, 0.3, d)) * on * smoothstep(1.25, 1.12, d);
+          gl_FragColor = vec4(vec3(2.6, 0.75, 0.16) * k, 0.0);
+        }`,
+    }));
+    this.flare.renderOrder = 6;
+    this.flare.visible = false;
+
+    this.scene.add(this.weather.group, this.content, this.route, this.ghost, this.ring, this.flare);
     this.recallQuality();
     applyStyle(STYLES[this.style]);
     this.sun.shadow.mapSize.setScalar(TIERS[this.quality].shadow);
@@ -107,27 +156,26 @@ export class World {
 
   /** Points the view at a different town, dropping everything drawn for the old one. */
   setSim(sim: Sim) {
-    this.content.traverse((o) => {
-      if (!(o instanceof THREE.Mesh || o instanceof THREE.LineSegments || o instanceof THREE.Points)) return;
-      o.geometry.dispose();
-      for (const m of [o.material].flat()) m.dispose();
-    });
+    for (const part of [this.ground, this.buildings, this.horde, this.effects, this.grass]) part?.dispose();
     this.content.clear();
+    this.hideFocus();
+    this.settle();
     this.sim = sim;
     this.ground = new Ground(sim);
-    this.buildings = new Buildings(sim, this.lights);
+    this.buildings = new Buildings(sim, this.lights, this.rig.sees);
     this.horde = new HordeView(sim);
-    this.effects = new Effects(sim, this.buildings.carGeometry(), this.lights);
+    this.effects = new Effects(sim, this.buildings.carGeometry(), this.lights, this.rig.sees);
     this.grass = new Grass(this.ground.free, 9000);
-    this.content.add(this.ground.group, this.buildings.group, this.buildings.scenery, this.horde.shadow, this.horde.mesh, this.grass.mesh, this.effects.group);
+    this.content.add(this.ground.group, this.buildings.group, this.buildings.scenery, this.horde.group, this.grass.mesh, this.effects.group);
     this.seen = -1;
+    this.sinceBuild = 99;
   }
 
   showOverlayNow() { this.overlayAge = 99; }
 
   resize() {
     const w = this.canvas.clientWidth || 1, h = this.canvas.clientHeight || 1, tier = TIERS[this.quality];
-    this.renderer.setPixelRatio(Math.min(tier.ratio, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(Math.min(this.auto ? RUNGS[this.rung].ratio : tier.ratio, window.devicePixelRatio || 1));
     this.renderer.setSize(w, h, false);
     const px = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     this.post.resize(px.x, px.y, tier.samples, this.renderer.getPixelRatio());
@@ -135,21 +183,38 @@ export class World {
   }
 
   setQuality(q: Quality) {
-    if (q === this.quality) return;
+    this.stand(this.auto ? RUNGS.findIndex((r) => r.q === q) : 0, q);
+  }
+
+  /** Moves to a graphics level, and to a step of the Auto ladder. */
+  private stand(rung: number, q: Quality) {
+    this.settle();
+    if (q === this.quality) {
+      if (rung === this.rung) return;
+      this.rung = rung;
+      this.resize();
+      this.keepQuality();
+      return;
+    }
+    this.rung = rung;
     this.quality = q;
     setFine(TIERS[q].fine);
     this.sun.shadow.mapSize.setScalar(TIERS[q].shadow);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
-    this.slowFrames = 0;
     this.resize();
     this.keepQuality();
   }
 
-  /** What the player picked in the menu. `auto` starts high and steps down only if frames run slow. */
+  /** What the player picked in the menu. `auto` starts high, steps down if frames run slow, and back up when there is room. */
   chooseQuality(q: Quality | 'auto') {
     this.auto = q === 'auto';
+    this.wait = PATIENCE;
+    this.triedUp = this.rose = -1;
+    this.locked = true;
     this.setQuality(q === 'auto' ? 'high' : q);
+    // The same level can still mean a different resolution under Auto.
+    this.resize();
     this.keepQuality();
   }
 
@@ -160,17 +225,20 @@ export class World {
   }
 
   private keepQuality() {
-    try { localStorage.setItem(GRAPHICS, `${this.auto ? 'auto' : 'fixed'} ${this.quality}`); } catch { /* It just asks the device again next time. */ }
+    try { localStorage.setItem(GRAPHICS, `${this.auto ? 'auto' : 'fixed'} ${this.quality}${this.auto && RUNGS[this.rung].ratio < TIERS[this.quality].ratio ? ` ${RUNGS[this.rung].ratio}` : ''}`); } catch { /* It just asks the device again next time. */ }
   }
 
   private recallQuality() {
     try {
       const s = localStorage.getItem(STYLE);
       if (s && s in STYLES) this.style = s as StyleId;
-      const [how, q] = (localStorage.getItem(GRAPHICS) ?? '').split(' ');
+      const [how, q, ratio] = (localStorage.getItem(GRAPHICS) ?? '').split(' ');
       if (!(q in TIERS)) return;
       this.auto = how === 'auto';
       this.quality = q as Quality;
+      this.rung = Math.max(RUNGS.findIndex((r) => r.q === q), RUNGS.findIndex((r) => r.q === q && r.ratio === Number(ratio)));
+      // A device can have had a bad day, so ask again soon, once, each time the game starts.
+      if (this.auto && this.rung > 0) this.wait = 8;
     } catch { /* Storage is off, so start at the top. */ }
   }
 
@@ -192,6 +260,55 @@ export class World {
     this.ring.visible = r > 0;
     this.ring.position.set(x, 0.07, z);
     this.ring.scale.setScalar(Math.max(0.01, r));
+  }
+
+  /**
+   * A flare ring on the ground, to mark where the player has called for fire. `left` is how many seconds it
+   * still has to burn. It counts down by itself in game time, and may be called again every frame.
+   */
+  /** Brightness of the current lightning flash. */
+  get lightning() { return this.weather.flash; }
+  focusRing(x: number, z: number, r = 2.5, left = FLARE_LIFE) {
+    const f = this.flareAt;
+    if (left <= 0) { this.hideFocus(); return; }
+    if (f.left <= 0 || f.x !== x || f.z !== z || left > f.left + 0.5) f.age = 0;
+    f.x = x; f.z = z; f.left = left;
+    this.flare.position.set(x, 0.09, z);
+    this.flare.scale.setScalar(r);
+  }
+  hideFocus() { this.flareAt.left = 0; this.flare.visible = false; }
+
+  private burnFlare(dt: number, game: number) {
+    const f = this.flareAt;
+    this.flare.visible = f.left > 0;
+    if (f.left <= 0) return;
+    f.age += dt;
+    f.uAge.value = f.age;
+    f.uLeft.value = f.left;
+    const r = this.flare.scale.x, k = Math.min(1, f.age * 5, f.left * 1.5) * (0.85 + 0.25 * Math.sin(f.age * 7));
+    this.lights.add(f.x, f.z, r * 2.2, [1, 0.36, 0.1], 1.5 * k);
+    f.left -= game;
+  }
+
+  /**
+   * The building drawn nearest a point on the canvas, judged by its whole body from the ground to its top,
+   * so tall ones can be tapped anywhere. Of several under the finger, the one in front wins.
+   */
+  pickStruct(px: number, py: number): Struct | null {
+    const { rig, sim } = this, cam = rig.cam.position, SLOP = 24, tilt = Math.cos(rig.yaw), lean = Math.sin(rig.yaw);
+    let best: Struct | null = null, bestOff = SLOP, bestFar = Infinity;
+    for (const s of sim.structs) {
+      if (!s) continue;
+      const x = s.x + s.size / 2, z = s.z + s.size / 2, half = s.size * 0.4;
+      if (!rig.sees(x, z, 6, 1.5)) continue;
+      const a = rig.project(x, 0, z), b = rig.project(x, this.buildings.tall(s), z), side = rig.project(x + tilt * half, 0, z - lean * half);
+      if (!a.front) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, k = Math.min(1, Math.max(0, ((px - a.x) * dx + (py - a.y) * dy) / (dx * dx + dy * dy || 1)));
+      const off = Math.max(0, Math.hypot(px - a.x - dx * k, py - a.y - dy * k) - Math.hypot(side.x - a.x, side.y - a.y));
+      const far = Math.hypot(x - cam.x, cam.y, z - cam.z);
+      if (off < bestOff - 0.5 || (off <= bestOff + 0.5 && far < bestFar)) { best = s; bestOff = off; bestFar = far; }
+    }
+    return best;
   }
 
   private drawRoute() {
@@ -235,15 +352,20 @@ export class World {
     const eye = { x: rig.x, z: rig.z, span };
 
     let shadows = rig.moved || turned;
-    if (rig.moved) this.buildings.look(rig.cam, span < 32 && this.quality !== 'low');
-    if (this.seen !== sim.version) {
+    const panned = rig.moved;
+    if (panned) this.buildings.look(span < 32 && this.quality !== 'low');
+    // Buildings fall by the dozen in a siege, so a few losses are redrawn together.
+    this.sinceBuild += dt;
+    if (this.seen !== sim.version && (!sim.attacking || this.sinceBuild > 0.25)) {
+      this.sinceBuild = 0;
+      this.built = true;
       this.seen = sim.version;
       this.ground.refresh();
       this.buildings.refresh(this.time);
       this.overlayAge = this.routeAge = 99;
       shadows = true;
     } else if (this.buildings.unsettled) {
-      this.buildings.refresh(this.time);
+      this.buildings.grow(this.time);
       shadows = true;
     }
     rig.moved = false;
@@ -264,25 +386,26 @@ export class World {
     if (far > 0 && this.massAge > 0.12) { this.massAge = 0; this.ground.updateMass(); }
     this.overlayAge += dt;
     if (this.overlayAge > 1) { this.overlayAge = 0; this.ground.setOverlay(this.overlay); }
+    this.ground.trimSheet();
 
     // Creatures grow a little with distance so the front line stays readable at district zoom.
     const h = this.horde.uniforms;
     h.uWalk.value += game;
-    this.horde.setFar(span > 30 || this.quality === 'low');
-    this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, eye);
+    this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, this.quality === 'low' ? -1 : 1 - smooth(26, 34, span), rig.cam.position, rig.sees);
 
     this.effects.play(sim.events, span < 60, eye);
     this.effects.update(game, span < 75, eye);
-    this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), style.grass ? TIERS[this.quality].grass : 0);
+    this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), style.grass ? TIERS[this.quality].grass : 0, panned, rig.sees);
+    this.burnFlare(dt, game);
 
     this.weather.draw(rig.x, rig.z, span, rig.dist, TIERS[this.quality].rain, TIERS[this.quality].mist);
 
     this.routeAge += dt;
-    if (this.routeAge > 1.5) { this.routeAge = 0; this.drawRoute(); }
     this.routeMat.uniforms.uTime.value = this.time;
     const ra = this.routeMat.uniforms.uAlpha;
     ra.value += ((showRoute ? 0.45 + 0.4 * smooth(25, 90, span) : 0) - ra.value) * Math.min(1, dt * 5);
     this.route.visible = ra.value > 0.02;
+    if (this.route.visible && this.routeAge > 1.5) { this.routeAge = 0; this.drawRoute(); }
 
     const reach = Math.min(96, span * 1.15 + 6);
     this.sun.shadow.intensity = 1 - smooth(110, 140, span);
@@ -318,12 +441,58 @@ export class World {
   /** Respect people who have asked their device for less movement. */
   private still = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 
-  /** Drops a graphics level when a device clearly cannot keep up. */
+  /** Forgets recent timings. Loading, resizing and coming back to the tab all make frames long for no lasting reason. */
+  settle(seconds = 1) {
+    this.quiet = Math.max(this.quiet, seconds);
+    this.spent = this.frames = this.uneven = 0;
+  }
+
+  /** Steps the graphics down when a device cannot keep up, and back up when it has long had time to spare. */
   private adapt(dt: number) {
-    this.slowFrames = Math.max(0, this.slowFrames + (dt > 0.034 ? 1 : -1));
-    if (!this.auto || this.slowFrames < 100) return;
-    this.slowFrames = 0;
-    if (this.quality !== 'low') this.setQuality(this.quality === 'high' ? 'medium' : 'low');
+    const heavy = this.heavy;
+    this.heavy = this.built;
+    this.built = false;
+    if (!this.auto || this.resting || heavy) return;
+    if (this.quiet > 0) { this.quiet -= dt; return; }
+    this.spent += dt;
+    this.frames++;
+    if (Math.abs(dt - 0.0334) > 0.002) this.uneven++;
+    if (this.rose >= 0) this.rose += dt;
+    if (this.spent < WINDOW) return;
+    const ms = (this.spent / this.frames) * 1000;
+    // Exactly 30 a second, frame after frame, however little there is to draw, means the phone is holding the rate down.
+    const steady = this.uneven < this.frames * 0.1;
+    this.spent = this.frames = this.uneven = 0;
+    this.good = ms < EASY ? this.good + WINDOW : 0;
+    if (ms > SLOW) {
+      // Battery saver does that, and the lowest level would then cost looks and gain nothing.
+      if (!steady) this.locked = false;
+      if (this.quality === 'medium' && this.locked) return;
+      // If the last step up did not hold, wait longer before the next.
+      if (this.rose >= 0 && this.rose < 60 && this.triedUp === this.rung) this.wait = Math.min(600, Math.max(PATIENCE, this.wait) * 2);
+      this.rose = -1;
+      this.climb(1);
+    } else {
+      this.locked = false;
+      if (this.good >= this.wait && this.climb(-1)) {
+        this.triedUp = this.rung;
+        this.rose = 0;
+        this.wait = Math.max(this.wait, PATIENCE);
+      }
+    }
+  }
+
+  /** Moves along the ladder, past steps that look the same on this screen. */
+  private climb(way: 1 | -1): boolean {
+    const dpr = window.devicePixelRatio || 1, now = RUNGS[this.rung];
+    this.good = 0;
+    for (let i = this.rung + way; i >= 0 && i < RUNGS.length; i += way) {
+      const r = RUNGS[i];
+      if (r.q === now.q && Math.min(r.ratio, dpr) === Math.min(now.ratio, dpr)) continue;
+      this.stand(i, r.q);
+      return true;
+    }
+    return false;
   }
 
   get drawInfo() { return { ...this.stats, quality: this.quality }; }

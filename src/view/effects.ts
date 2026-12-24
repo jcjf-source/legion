@@ -6,11 +6,15 @@ import { dress, env } from './env';
 import type { LightField } from './lightfield';
 import { Beams, Puffs, Stains } from './particles';
 import { litMaterial } from './buildings';
+import { release } from './geometry';
 
 /** Splash colour by breed. */
-const GOO = [[0.32, 0.02, 0.16], [0.36, 0.24, 0.05], [0.08, 0.16, 0.24], [0.42, 0.1, 0.02], [0.4, 0.02, 0.12]];
+const GOO = [[0.32, 0.02, 0.16], [0.36, 0.24, 0.05], [0.08, 0.16, 0.24], [0.42, 0.1, 0.02], [0.4, 0.02, 0.12], [0.34, 0.17, 0.04]];
 const FIRE = [1, 0.42, 0.12], VOLT = [0.35, 0.75, 1];
 const CHUNKS = 160;
+const PAINT = [0xf5f5f2, 0xc23b27, 0x1f6f78, 0xe0a030, 0x2f3b44, 0x9fb1b8, 0x3c6e47, 0x7c2f3e].map((c) => new THREE.Color(c));
+/** Whether a spot is within `margin` tiles of the screen. */
+type Sees = (x: number, z: number, margin: number) => boolean;
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
 /** Everything that flashes, burns, smokes or drives past. All for show: none of it affects the game. */
@@ -35,15 +39,14 @@ export class Effects {
   private puffWait = 0;
   private clock = 0;
 
-  constructor(private sim: Sim, car: THREE.BufferGeometry, private lights: LightField) {
+  constructor(private sim: Sim, car: THREE.BufferGeometry, private lights: LightField, private sees: Sees) {
     this.shells = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.11, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.2, 0.7) }), 64);
     this.chunks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.6, 0.8), dress(new THREE.MeshStandardMaterial({ color: 0x5d5148 }), { key: 'chunk' }), CHUNKS);
     const geo = car.clone();
     geo.setAttribute('lit', new THREE.InstancedBufferAttribute(new Float32Array(160).fill(1), 1));
     this.cars = new THREE.InstancedMesh(geo, litMaterial(), 160);
     this.cars.castShadow = this.cars.receiveShadow = true;
-    const paint = [0xf5f5f2, 0xc23b27, 0x1f6f78, 0xe0a030, 0x2f3b44, 0x9fb1b8, 0x3c6e47, 0x7c2f3e];
-    for (let i = 0; i < 160; i++) this.cars.setColorAt(i, new THREE.Color(paint[i % paint.length]));
+    this.cars.setColorAt(0, PAINT[0]);
 
     const beam = new THREE.CylinderGeometry(1, 0.05, 1, 20, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5);
     this.cones = new THREE.InstancedMesh(beam, new THREE.ShaderMaterial({
@@ -57,6 +60,8 @@ export class Effects {
     for (const o of [this.shells, this.chunks, this.cones, this.cars]) { o.frustumCulled = false; o.count = 0; }
     this.group.add(this.stains.mesh, this.shells, this.chunks, this.cones, this.cars, this.smoke.mesh, this.fire.mesh, this.beams.mesh);
   }
+
+  dispose() { release(this.group); }
 
   private flash(x: number, z: number, r: number, c: number[], k: number, life: number) {
     if (this.flashes.length > 260) this.flashes.shift();
@@ -163,7 +168,7 @@ export class Effects {
         this.fire.add({ x: mx, y: 1.4, z: mz, size: rnd(0.16, 0.3), life: 0.06, r: 8, g: 5, b: 2 });
         this.fire.add({ x: e.tx, y: 0.2, z: e.tz, vy: 2, vx: rnd(-1.5, 1.5), vz: rnd(-1.5, 1.5), size: 0.04, life: 0.25, r: 7, g: 4, b: 1.5, weight: 7 });
       } else if (e.k === 'die') {
-        const c = GOO[e.breed], big = e.breed === Breed.Breaker;
+        const c = GOO[e.breed] ?? GOO[0], big = e.breed === Breed.Breaker;
         if (big || Math.random() < 0.55) this.stains.add(e.x + rnd(-0.1, 0.1), e.z + rnd(-0.1, 0.1), big ? 1.9 : rnd(0.2, 0.42), c);
         if (big) { this.blast(e.x, e.z, 1.9, 0.6); jolt(e.x, e.z, 0.4); }
         if (!near) continue;
@@ -250,6 +255,10 @@ export class Effects {
     }
   }
 
+  private tilt = new THREE.Euler();
+  private turn = new THREE.Quaternion();
+  private spot = new THREE.Vector3();
+  private size = new THREE.Vector3();
   /** At night every powered gun tower sweeps a beam over the ground ahead of it. */
   private searchlights(eye: { x: number; z: number; span: number }) {
     let n = 0;
@@ -258,9 +267,11 @@ export class Effects {
         if (!s || s.kind !== 'gun' || s.power <= 0 || n >= 120) continue;
         const a = s.aim + Math.sin(this.clock * 0.6 + s.id * 1.7) * 0.3, far = 6 + Math.sin(this.clock * 0.43 + s.id) * 1.5;
         const x = s.x + 0.5, z = s.z + 0.5, tx = x + Math.sin(a) * far, tz = z + Math.cos(a) * far, len = Math.hypot(far, 1.6);
-        const e = new THREE.Euler(Math.atan2(1.6, far), a, 0, 'YXZ');
-        this.m.compose(new THREE.Vector3(x + Math.sin(a) * 0.15, 1.62, z + Math.cos(a) * 0.15), new THREE.Quaternion().setFromEuler(e), new THREE.Vector3(1.15, 1.15, len));
-        this.cones.setMatrixAt(n++, this.m);
+        if (this.sees(x, z, 2) || this.sees(tx, tz, 2)) {
+          this.turn.setFromEuler(this.tilt.set(Math.atan2(1.6, far), a, 0, 'YXZ'));
+          this.m.compose(this.spot.set(x + Math.sin(a) * 0.15, 1.62, z + Math.cos(a) * 0.15), this.turn, this.size.set(1.15, 1.15, len));
+          this.cones.setMatrixAt(n++, this.m);
+        }
         this.lights.add(tx, tz, 1.9, [0.75, 0.88, 1], 1.5 * env.uNight.value);
       }
     this.cones.count = n;
@@ -297,18 +308,22 @@ export class Effects {
       c.k = 0;
       return c.to >= 0;
     });
-    this.cars.count = this.carList.length;
-    this.cars.visible = show;
+    let n = 0;
     this.carList.forEach((c, i) => {
       const ax = c.from % N, az = Math.floor(c.from / N), dx = (c.to % N) - ax, dz = Math.floor(c.to / N) - az;
       const side = sim.road[c.from] === 2 ? (i % 2 ? 0.15 : 0.33) : 0.17; // keep left
-      this.m.makeRotationY(Math.atan2(dx, dz)).setPosition(ax + 0.5 + dx * c.k + dz * side, 0.03, az + 0.5 + dz * c.k - dx * side);
-      this.cars.setMatrixAt(i, this.m);
+      const x = ax + 0.5 + dx * c.k + dz * side, z = az + 0.5 + dz * c.k - dx * side;
+      if (this.sees(x, z, 2.5)) {
+        this.cars.setMatrixAt(n, this.m.makeRotationY(Math.atan2(dx, dz)).setPosition(x, 0.03, z));
+        this.cars.setColorAt(n++, PAINT[i % PAINT.length]);
+      }
       if (env.uNight.value > 0.3 && i % 2 === 0) {
         const l = Math.hypot(dx, dz) || 1;
-        this.lights.add(ax + 0.5 + dx * c.k + dz * side + (dx / l) * 0.6, az + 0.5 + dz * c.k - dx * side + (dz / l) * 0.6, 0.8, [1, 0.85, 0.6], 0.8 * env.uNight.value);
+        this.lights.add(x + (dx / l) * 0.6, z + (dz / l) * 0.6, 0.8, [1, 0.85, 0.6], 0.8 * env.uNight.value);
       }
     });
-    this.cars.instanceMatrix.needsUpdate = true;
+    this.cars.count = n;
+    this.cars.visible = show && n > 0;
+    this.cars.instanceMatrix.needsUpdate = this.cars.instanceColor!.needsUpdate = true;
   }
 }

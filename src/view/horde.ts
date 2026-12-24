@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { MAX_CREATURES } from '../sim/config';
 import type { Sim } from '../sim/sim';
 import { GLSL, LIT, detail, env } from './env';
-import { Shape } from './geometry';
+import { Shape, release } from './geometry';
 
 /** Domed plates, spines, hooked jaws and six jointed legs. `leg` tells the shader which vertices walk, and in what phase. */
 function creature(): THREE.BufferGeometry {
@@ -79,56 +79,94 @@ function farCreature(): THREE.BufferGeometry {
   const s = new Shape();
   const legs: number[] = [];
   const mark = (v: number) => { while (legs.length < s.pos.length / 3) legs.push(v); };
-  const D = 0x2b1a2e, M = 0x55254a, H = 0xff5a7d;
-  const shell = (z0: number, z1: number, w0: number, w1: number, y0: number, y1: number, c: number) => {
-    const b = 0.09;
-    s.quad([-w0, b, z0], [-w1, b, z1], [0, y1, z1], [0, y0, z0], c);
-    s.quad([w1, b, z1], [w0, b, z0], [0, y0, z0], [0, y1, z1], c);
-  };
-  shell(-0.36, -0.08, 0.03, 0.17, 0.16, 0.34, M);
-  shell(-0.08, 0.2, 0.17, 0.12, 0.34, 0.27, D);
-  shell(0.2, 0.36, 0.12, 0.05, 0.27, 0.15, M);
-  s.tri([-0.05, 0.09, 0.36], [0.05, 0.09, 0.36], [0, 0.15, 0.36], H, 1);
-  s.quad([-0.075, 0.19, 0.29], [-0.03, 0.17, 0.35], [-0.02, 0.21, 0.33], [-0.05, 0.24, 0.27], H, 1);
-  s.quad([0.03, 0.17, 0.35], [0.075, 0.19, 0.29], [0.05, 0.24, 0.27], [0.02, 0.21, 0.33], H, 1);
-  s.tri([-0.03, 0.33, -0.12], [0.03, 0.33, -0.12], [0, 0.5, -0.2], M).tri([0.03, 0.33, -0.12], [-0.03, 0.33, -0.12], [0, 0.5, -0.2], M);
+  const D = 0x2a1830, M = 0x5a2450, P = 0x8a3a6e, H = 0xff3d7a, BONE = 0xc9a98c;
+  // The same outline as the detailed one, in broad strokes, so the change from one to the other is hard to spot.
+  const ribs = [[-0.6, 0.02, 0.28], [-0.36, 0.13, 0.25], [-0.12, 0.21, 0.37], [0.09, 0.17, 0.34], [0.24, 0.11, 0.24], [0.43, 0.045, 0.15]];
+  const arch = (k: number, [z, w, h]: number[]) => [[-w, 0.08, z], [-w * 0.7, h * 0.78, z], [0, h, z], [w * 0.7, h * 0.78, z], [w, 0.08, z]][k];
+  for (let i = 0; i < ribs.length - 1; i++)
+    for (let k = 0; k < 4; k++) s.quad(arch(k, ribs[i + 1]), arch(k + 1, ribs[i + 1]), arch(k + 1, ribs[i]), arch(k, ribs[i]), k === 0 || k === 3 ? D : (i + k) % 2 ? M : P);
+  for (const d of [-1, 1]) {
+    s.quad([d * 0.05, 0.14, 0.41], [d * 0.1, 0.155, 0.28], [d * 0.092, 0.195, 0.27], [d * 0.042, 0.18, 0.39], H, 2);
+    s.tri([d * 0.05, 0.11, 0.38], [d * 0.08, 0.06, 0.4], [d * 0.06, 0.06, 0.58], D);
+    for (const z of [-0.24, 0.0]) s.tri([d * 0.1, 0.27, z - 0.05], [d * 0.1, 0.27, z + 0.06], [d * 0.17, 0.44, z - 0.12], P);
+  }
+  for (const z of [-0.26, -0.08, 0.08]) s.tri([0, 0.32, z - 0.05], [0, 0.32, z + 0.06], [0, 0.53, z - 0.12], M);
   mark(0);
+  // The material shows both sides, so each limb is a single blade.
   let n = 0;
-  for (const side of [-1, 1])
-    for (const z of [-0.18, 0.02, 0.2]) {
-      const a = [side * 0.12, 0.2, z], k = [side * 0.27, 0.27, z + 0.03], f = [side * 0.36, 0, z + 0.05];
-      const o = 0.028;
-      s.tri([a[0], a[1], a[2] - o], [a[0], a[1], a[2] + o], k, D).tri([a[0], a[1], a[2] + o], [a[0], a[1], a[2] - o], k, D);
+  for (const d of [-1, 1])
+    for (const z of [-0.2, 0.0, 0.17]) {
+      const v = n++ % 2 ? 1 : -1, o = 0.034, hip = [d * 0.13, 0.15, z], knee = [d * 0.31, 0.36, z * 1.6 + 0.02], foot = [d * 0.45, 0, z * 2.1 + 0.09];
+      s.quad([hip[0], hip[1], hip[2] - o], [hip[0], hip[1], hip[2] + o], [knee[0], knee[1], knee[2] + o], [knee[0], knee[1], knee[2] - o], P);
       mark(0);
-      s.tri([k[0], k[1], k[2] - o], [k[0], k[1], k[2] + o], f, D).tri([k[0], k[1], k[2] + o], [k[0], k[1], k[2] - o], f, D);
-      mark(n++ % 2 ? 1 : -1);
+      s.quad([knee[0], knee[1], knee[2] - o], [knee[0], knee[1], knee[2] + o], [foot[0] * 0.95, 0.12, foot[2] + 0.016], [foot[0] * 0.95, 0.12, foot[2] - 0.016], D);
+      s.tri([foot[0] * 0.95, 0.12, foot[2] - 0.016], [foot[0] * 0.95, 0.12, foot[2] + 0.016], foot, BONE);
+      mark(v);
     }
   const g = s.build();
   g.setAttribute('leg', new THREE.Float32BufferAttribute(legs, 1));
   return g;
 }
 
+/** The closest this many creatures get the detailed model, and keep it until they fall behind the second number. */
+const NEAR = 660, NEAR_KEEP = 800, NEAR_MOST = 1000;
+const BINS = 128;
+
+/** One model drawn many times over, with a shadow under each. */
+class Crowd {
+  geo = new THREE.InstancedBufferGeometry();
+  private blob = new THREE.InstancedBufferGeometry();
+  private where: THREE.InstancedBufferAttribute; // x, y, z, heading
+  private look: THREE.InstancedBufferAttribute; // phase, breed
+  body: THREE.Mesh;
+  shadow: THREE.Mesh;
+  at: Float32Array;
+  kind: Float32Array;
+  n = 0;
+
+  constructor(most: number, model: THREE.BufferGeometry, mat: THREE.Material, dark: THREE.Material) {
+    this.at = new Float32Array(most * 4);
+    this.kind = new Float32Array(most * 2);
+    this.where = new THREE.InstancedBufferAttribute(this.at, 4);
+    this.look = new THREE.InstancedBufferAttribute(this.kind, 2);
+    for (const k of ['position', 'normal', 'color', 'glow', 'leg']) this.geo.setAttribute(k, model.getAttribute(k));
+    this.blob.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 1, 1, 0, 1, 1, 0, -1, -1, 0, -1], 3));
+    this.blob.setIndex([0, 1, 2, 0, 2, 3]);
+    for (const g of [this.geo, this.blob]) g.setAttribute('where', this.where).setAttribute('look', this.look);
+    for (const a of [this.where, this.look]) a.setUsage(THREE.DynamicDrawUsage);
+    this.body = new THREE.Mesh(this.geo, mat);
+    this.shadow = new THREE.Mesh(this.blob, dark);
+    this.shadow.renderOrder = 3;
+    this.body.frustumCulled = this.shadow.frustumCulled = false;
+  }
+
+  finish() {
+    this.body.visible = this.shadow.visible = this.n > 0;
+    if (!this.n) return;
+    for (const a of [this.where, this.look]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, this.n * a.itemSize);
+      a.needsUpdate = true;
+    }
+    this.geo.instanceCount = this.blob.instanceCount = this.n;
+  }
+}
+
 export class HordeView {
-  mesh: THREE.Mesh;
-  private geo = new THREE.InstancedBufferGeometry();
-  private where = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CREATURES * 4), 4); // x, y, z, heading
-  private look = new THREE.InstancedBufferAttribute(new Float32Array(MAX_CREATURES * 2), 2); // phase, breed
+  group = new THREE.Group();
+  private near: Crowd;
+  private far: Crowd;
   private yaw = new Float32Array(MAX_CREATURES);
   private ids = new Int32Array(MAX_CREATURES);
   private lift = new Float32Array(MAX_CREATURES);
+  /** Who is drawn in detail, how far each one is from the camera (-1 when out of view), and where detail ends. */
+  private fine = new Uint8Array(MAX_CREATURES);
+  private away = new Float32Array(MAX_CREATURES);
+  private bins = new Uint16Array(BINS);
+  private edge = 0;
   uniforms = { ...env, ...detail, uWalk: { value: 0 }, uScale: { value: 1 } };
-  shadow: THREE.Mesh;
-  private blob = new THREE.InstancedBufferGeometry();
-  private near = creature();
-  private far = farCreature();
-  private isFar = true;
 
   constructor(private sim: Sim) {
-    this.setFar(false);
-    this.where.setUsage(THREE.DynamicDrawUsage);
-    this.look.setUsage(THREE.DynamicDrawUsage);
-    this.geo.setAttribute('where', this.where);
-    this.geo.setAttribute('look', this.look);
     const mat = new THREE.ShaderMaterial({
       uniforms: this.uniforms,
       vertexColors: true, side: THREE.DoubleSide,
@@ -146,9 +184,11 @@ export class HordeView {
           // Climbers are longer and leaner, and pale enough to pick out in a crowd.
           // Shellbacks are humped, runners slim, and breakers tower over everything.
           float climber = step(0.5, look.y) * step(look.y, 1.5), shelled = step(1.5, look.y) * step(look.y, 2.5);
-          float runner = step(2.5, look.y) * step(look.y, 3.5), breaker = step(3.5, look.y);
-          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.3, 0.05) + runner * vec2(-0.3, 0.2);
-          p.y *= 1.0 + shelled * 0.45 + breaker * 0.25;
+          float runner = step(2.5, look.y) * step(look.y, 3.5), breaker = step(3.5, look.y) * step(look.y, 4.5);
+          // Grounded ones hug the floor under broad copper plates.
+          float copper = step(4.5, look.y);
+          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.3, 0.05) + runner * vec2(-0.3, 0.2) + copper * vec2(0.18, 0.08);
+          p.y *= 1.0 + shelled * 0.45 + breaker * 0.25 - copper * 0.24;
           float s = uScale * (0.85 + look.x * 0.4) * (1.0 + breaker * 2.4 / max(1.0, uScale * 0.7) - runner * 0.12);
           float c = cos(where.w), n = sin(where.w);
           mat3 r = mat3(c, 0.0, -n, 0.0, 1.0, 0.0, n, 0.0, c);
@@ -160,8 +200,10 @@ export class HordeView {
           base = mix(base, color * 0.5 + vec3(0.13, 0.22, 0.28), shelled * body);
           base = mix(base, color * 0.5 + vec3(0.6, 0.12, 0.03), runner * body);
           base = mix(base, color + vec3(0.16, 0.0, 0.03), breaker * body);
+          base = mix(base, color * 0.35 + vec3(0.17, 0.07, 0.02), copper * body);
           base = tone(base);
           vec3 hot = mix(mix(mix(vec3(1.0, 0.09, 0.3), vec3(1.0, 0.55, 0.08), climber), vec3(0.15, 0.7, 1.0), shelled), vec3(1.0, 0.25, 0.03), runner);
+          hot = mix(hot, vec3(1.0, 0.5, 0.05), copper);
           vBase = base; vHot = hot; vW = w; vN = nn; vO = p; vON = normal; vGlow = glow; vTurn = vec2(c, n);
           vec4 m = viewMatrix * vec4(w, 1.0);
           vD = -m.z;
@@ -200,66 +242,86 @@ export class HordeView {
         }`,
     });
 
-    this.mesh = new THREE.Mesh(this.geo, mat);
-    this.mesh.frustumCulled = false;
-
     // A soft dark patch under each one, which plants it on the ground.
-    this.blob.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 1, 1, 0, 1, 1, 0, -1, -1, 0, -1], 3));
-    this.blob.setIndex([0, 1, 2, 0, 2, 3]);
-    this.blob.setAttribute('where', this.where);
-    this.blob.setAttribute('look', this.look);
-    this.shadow = new THREE.Mesh(this.blob, new THREE.ShaderMaterial({
+    const dark = new THREE.ShaderMaterial({
       uniforms: this.uniforms, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
       vertexShader: `attribute vec4 where; attribute vec2 look; uniform float uScale; varying vec2 vQ;
-        void main() { vQ = position.xz; float s = uScale * 0.42 * (1.0 + step(3.5, look.y) * 2.2); gl_Position = projectionMatrix * viewMatrix * vec4(where.x + position.x * s, 0.025 + step(0.1, where.y) * where.y, where.z + position.z * s, 1.0); }`,
+        void main() { vQ = position.xz; float s = uScale * 0.42 * (1.0 + step(3.5, look.y) * step(look.y, 4.5) * 2.2); gl_Position = projectionMatrix * viewMatrix * vec4(where.x + position.x * s, 0.025 + step(0.1, where.y) * where.y, where.z + position.z * s, 1.0); }`,
       fragmentShader: 'varying vec2 vQ; void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.55 * smoothstep(1.0, 0.2, length(vQ))); }',
-    }));
-    this.shadow.frustumCulled = false;
-    this.shadow.renderOrder = 3;
+    });
+    this.near = new Crowd(NEAR_MOST, creature(), mat, dark);
+    this.far = new Crowd(MAX_CREATURES, farCreature(), mat, dark);
+    this.group.add(this.near.body, this.near.shadow, this.far.body, this.far.shadow);
   }
 
-  setFar(far: boolean) {
-    if (far === this.isFar) return;
-    this.isFar = far;
-    const src = far ? this.far : this.near;
-    for (const k of ['position', 'normal', 'color', 'glow', 'leg']) this.geo.setAttribute(k, src.getAttribute(k));
-  }
+  dispose() { release(this.group); }
 
-  /** `alpha` is how far we are between the last two game steps. */
-  update(alpha: number, dt: number, scale: number, visible: boolean, eye: { x: number; z: number; span: number }) {
-    const { sim } = this, n = sim.count;
-    this.mesh.visible = this.shadow.visible = visible && n > 0;
-    if (!this.mesh.visible) return;
+  /**
+   * `alpha` is how far we are between the last two game steps. `rich` is the share of the detailed models
+   * to use, 0 to 1, and the closest creatures get them. Below 0 nobody does, not even breakers.
+   */
+  update(alpha: number, dt: number, scale: number, visible: boolean, rich: number, eye: THREE.Vector3, sees: (x: number, z: number, margin: number) => boolean) {
+    const { sim, near, far, away, fine, bins } = this, n = sim.count;
+    this.group.visible = visible && n > 0;
+    if (!this.group.visible) return;
     this.uniforms.uScale.value = scale;
-    const w = this.where.array as Float32Array, l = this.look.array as Float32Array, k = Math.min(1, dt * 9), reach = eye.span * 1.5 + 8;
-    let m = 0;
+    const k = Math.min(1, dt * 9), margin = 1 + scale * 0.5, TURN = Math.PI * 2;
+    let lo = Infinity, hi = 0, shown = 0;
     for (let i = 0; i < n; i++) {
+      const x = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha, z = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
+      // Out of sight costs nothing. Breakers are big enough to reach in from further off.
+      if (!sees(x, z, sim.breed[i] === 4 ? margin + 2 : margin)) { away[i] = -1; this.ids[i] = -1; continue; }
       const want = Math.atan2(sim.vx[i], sim.vz[i]);
+      // Everyone's own idea of distance is a little off, so detail never ends in a clean line.
+      const d = Math.hypot(x - eye.x, eye.y, z - eye.z) * (0.94 + 0.12 * ((sim.cid[i] * 0.618034) % 1));
       if (this.ids[i] !== sim.cid[i]) {
         this.ids[i] = sim.cid[i];
         this.yaw[i] = want;
         this.lift[i] = sim.onWall[i];
+        fine[i] = d < this.edge ? 1 : 0;
       } else {
-        const d = want - this.yaw[i];
-        this.yaw[i] += Math.atan2(Math.sin(d), Math.cos(d)) * k;
+        const turn = want - this.yaw[i];
+        this.yaw[i] += (turn - TURN * Math.round(turn / TURN)) * k;
         this.lift[i] += (sim.onWall[i] - this.lift[i]) * k;
       }
-      const x = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha, z = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
-      // Out of sight costs nothing.
-      if (Math.abs(x - eye.x) > reach || Math.abs(z - eye.z) > reach) continue;
-      w[m * 4] = x;
-      w[m * 4 + 1] = this.lift[i] * 0.78 + 0.01;
-      w[m * 4 + 2] = z;
-      w[m * 4 + 3] = this.yaw[i];
-      l[m * 2] = (sim.cid[i] * 0.618034) % 1;
-      l[m * 2 + 1] = sim.breed[i];
-      m++;
+      away[i] = d;
+      shown++;
+      if (d < lo) lo = d;
+      if (d > hi) hi = d;
     }
-    this.where.clearUpdateRanges();
-    this.where.addUpdateRange(0, m * 4);
-    this.look.clearUpdateRanges();
-    this.look.addUpdateRange(0, m * 2);
-    this.where.needsUpdate = this.look.needsUpdate = true;
-    this.geo.instanceCount = this.blob.instanceCount = m;
+
+    // Find the distances that leave the right numbers inside them.
+    const per = BINS / (hi - lo + 0.001);
+    const reach = (most: number) => {
+      if (most <= 0) return 0;
+      let sum = 0, b = 0;
+      while (b < BINS && sum + bins[b] <= most) sum += bins[b++];
+      return b < BINS ? lo + b / per : Infinity;
+    };
+    if (shown > NEAR * rich && rich > 0) {
+      bins.fill(0);
+      for (let i = 0; i < n; i++) if (away[i] >= 0) bins[((away[i] - lo) * per) | 0]++;
+      this.edge = reach(NEAR * rich);
+    } else this.edge = rich > 0 ? Infinity : 0;
+    const edge = this.edge, keep = edge && edge < Infinity ? reach(NEAR_KEEP * rich) : edge;
+
+    near.n = far.n = 0;
+    for (let i = 0; i < n; i++) {
+      const d = away[i];
+      if (d < 0) continue;
+      // Once drawn one way, stay that way until well past the edge.
+      if (fine[i] ? d >= keep : d < edge) fine[i] ^= 1;
+      // Breakers are few, and far too big for the plain model to pass.
+      if (sim.breed[i] === 4) fine[i] = rich < 0 ? 0 : 1;
+      const c = fine[i] && near.n < NEAR_MOST ? near : far, o = c.n * 4, q = c.n++ * 2;
+      c.at[o] = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha;
+      c.at[o + 1] = this.lift[i] * 0.78 + 0.01;
+      c.at[o + 2] = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
+      c.at[o + 3] = this.yaw[i];
+      c.kind[q] = (sim.cid[i] * 0.618034) % 1;
+      c.kind[q + 1] = sim.breed[i];
+    }
+    near.finish();
+    far.finish();
   }
 }

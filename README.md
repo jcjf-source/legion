@@ -28,7 +28,9 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **The horde follows roads** because they are the quickest ground. The red line shows its likely route.
 - **Traffic is real.** People travel to work and shops, and goods and ammunition share the same roads. Jams cost income and starve towers. Avenues carry over three times as much, but the horde is quicker on them.
 - **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
-- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Spread the work and it learns nothing. Huge breakers join from the tenth siege.
+- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Arcs breed grounded creatures that ignore most of the current. Spread the work and it learns nothing. Huge breakers join from the tenth siege.
+- **Tap the horde during a siege** to mark a spot. Towers in reach fire much faster at it for six seconds.
+- **Some sieges are special**, such as a stampede or an attack from two sides. The siege bar warns you one siege ahead.
 - **You start with one sector** and hold it for 25 sieges. New towers, research and tower levels open as sieges pass. After that you can claim a neighbouring sector every few sieges.
 - **Killing the hive ends the game.** Reach a sector next to the Maw, research the expedition and march. Then build towers close enough to break the hive's five hearts, while it fights back harder with each one lost.
 - **The flag button** holds research, city policies and the march on the Maw.
@@ -45,6 +47,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - `style.ts` holds the art styles (Cinematic, Toy town and Comic, in the menu). Each is a short list of numbers read by the shared shaders, so all styles use the same models.
 - `weather.ts` picks clear, mist, rain or storm for each stretch between sieges. Wet surfaces write how mirror-like they are into the picture's alpha, and `post.ts` traces reflections there. Weather is for looks only.
 - `src/sim/traffic.ts` works out who is on which road.
+- `src/audio` makes every sound and the music with WebAudio, so there are no audio files either.
 - `src/ui` is the buttons, panels and touch handling.
 - `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` plays a whole campaign and prints how it fares.
 
@@ -54,5 +57,5 @@ All creatures share one flow field, so thousands cost little more to steer than 
 
 - Nobody has tuned this against real players yet, only against the scripted one.
 - People always use the nearest work and shops, even if those are full.
-- There is no sound.
-- The graphics levels (menu, Graphics) have only been checked in a desktop test browser, not timed on a real phone. Auto starts high and steps down if frames run slow.
+- The sound was made and measured without anyone hearing it, so expect rough edges.
+- The graphics levels (menu, Graphics) have only been checked in a desktop test browser, not timed on a real phone. Auto starts high, lowers the resolution and then the level if frames run slow, and tries again later.

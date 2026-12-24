@@ -24,6 +24,8 @@ const P: Record<string, string> = {
   layers: 'M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5',
   menu: 'M4 7h16M4 12h16M4 17h16',
   pause: 'M8 5v14M16 5v14',
+  more: 'M9 5l7 7-7 7',
+  arrow: 'M4 12h15M13 6l6 6-6 6',
   close: 'M5 5l14 14M19 5 5 19',
 };
 export const icon = (n: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n] ?? ''}"/></svg>`;

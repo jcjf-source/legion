@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { N } from '../sim/config';
 import { hash01 } from '../sim/rng';
 import { dress } from './env';
+import { release } from './geometry';
 
 const PATCH = 46;
 
@@ -9,9 +10,12 @@ const PATCH = 46;
 export class Grass {
   mesh: THREE.Mesh;
   private geo = new THREE.InstancedBufferGeometry();
+  private spots: Float32Array;
+  private live: THREE.InstancedBufferAttribute;
+  private seen = '';
   private uniforms = { uCentre: { value: new THREE.Vector2() }, uTall: { value: 1 }, uFree: { value: null as THREE.Texture | null } };
 
-  constructor(free: THREE.Texture, private most: number) {
+  constructor(private free: THREE.DataTexture, private most: number) {
     this.uniforms.uFree.value = free;
     const pos: number[] = [], nor: number[] = [];
     for (let i = 0; i < 5; i++) {
@@ -26,7 +30,9 @@ export class Grass {
     this.geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
     const spot = new Float32Array(most * 4);
     for (let i = 0; i < most; i++) spot.set([hash01(i * 4 + 1) * PATCH, hash01(i * 4 + 2) * PATCH, hash01(i * 4 + 3), hash01(i * 4 + 4)], i * 4);
-    this.geo.setAttribute('spot', new THREE.InstancedBufferAttribute(spot, 4));
+    this.spots = spot;
+    this.live = new THREE.InstancedBufferAttribute(new Float32Array(most * 4), 4).setUsage(THREE.DynamicDrawUsage) as THREE.InstancedBufferAttribute;
+    this.geo.setAttribute('spot', this.live);
     const mat = dress(new THREE.MeshLambertMaterial(), {
       key: 'grass',
       uniforms: this.uniforms,
@@ -57,10 +63,31 @@ export class Grass {
     this.mesh.receiveShadow = true;
   }
 
-  update(x: number, z: number, amount: number, share: number) {
+  dispose() { release(this.mesh); }
+
+  update(x: number, z: number, amount: number, share: number, moved: boolean, sees: (x: number, z: number, margin: number) => boolean) {
     this.mesh.visible = amount > 0.02 && share > 0;
     this.uniforms.uCentre.value.set(x, z);
     this.uniforms.uTall.value = amount;
-    this.geo.instanceCount = Math.floor(this.most * share);
+    if (!this.mesh.visible) { this.seen = ''; return; }
+    const key = `${share} ${this.free.version}`;
+    if (!moved && key === this.seen) return;
+    this.seen = key;
+    // Of the whole patch, hand over only the tufts that stand on open ground and in view.
+    const { spots } = this, out = this.live.array as Float32Array, free = this.free.image.data as Uint8Array, end = Math.floor(this.most * share) * 4, far = PATCH / 2;
+    let n = 0;
+    for (let i = 0; i < end; i += 4) {
+      const ax = spots[i] + Math.floor((x - spots[i]) / PATCH + 0.5) * PATCH, az = spots[i + 1] + Math.floor((z - spots[i + 1]) / PATCH + 0.5) * PATCH;
+      if (ax < 0 || az < 0 || ax >= N || az >= N || !free[(az | 0) * N + (ax | 0)]) continue;
+      if ((ax - x) * (ax - x) + (az - z) * (az - z) > far * far || !sees(ax, az, 0.8)) continue;
+      out[n] = spots[i]; out[n + 1] = spots[i + 1]; out[n + 2] = spots[i + 2]; out[n + 3] = spots[i + 3];
+      n += 4;
+    }
+    this.geo.instanceCount = n / 4;
+    this.mesh.visible = n > 0;
+    if (!n) return;
+    this.live.clearUpdateRanges();
+    this.live.addUpdateRange(0, n);
+    this.live.needsUpdate = true;
   }
 }

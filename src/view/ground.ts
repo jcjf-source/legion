@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { N, Owner, SECTOR, SECTORS, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
-import type { Sim } from '../sim/sim';
+import type { Sim, Struct } from '../sim/sim';
 import { GLSL, dress, env } from './env';
 import { COLORS as C } from './models';
+import { release } from './geometry';
 
 export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
 
@@ -11,6 +12,7 @@ export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
 export class Ground {
   group = new THREE.Group();
   private land: THREE.Mesh;
+  private drape: THREE.Mesh;
   /** Forest, sand, blight and built-up share per tile: the ground shader paints from this. */
   private splat = tex(N, THREE.RGBAFormat, THREE.LinearFilter);
   /** Where grass may stand. */
@@ -91,9 +93,11 @@ export class Ground {
     }));
     this.land.receiveShadow = true;
     this.land.castShadow = true;
+    // Solid things in front go first, so the land is never shaded where they hide it.
+    this.land.renderOrder = 2;
     this.group.add(this.land);
 
-    const drape = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    this.drape = new THREE.Mesh(geo, new THREE.ShaderMaterial({
       uniforms: this.uniforms, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       vertexShader: /* glsl */ `
         varying vec2 vP;
@@ -131,8 +135,8 @@ export class Ground {
           #include <colorspace_fragment>
         }`,
     }));
-    drape.renderOrder = 1;
-    this.group.add(drape);
+    this.drape.renderOrder = 1;
+    this.group.add(this.drape);
 
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(N, N).rotateX(-Math.PI / 2).translate(N / 2, -0.13, N / 2),
@@ -178,6 +182,7 @@ export class Ground {
         frag: 'float bed = texture2D(uNoise, vec2((vW.x + vW.z) * 0.02, vW.y * 0.35)).r; diffuseColor.rgb *= 0.35 + bed * 1.1;',
       }),
     );
+    slab.renderOrder = 3;
     this.group.add(slab);
 
     // Below it, a slow sea of mist fills what would otherwise be empty background.
@@ -196,8 +201,21 @@ export class Ground {
           }`,
       }),
     );
+    mist.renderOrder = 4;
     this.group.add(mist);
+    this.paintShore();
     this.refresh();
+  }
+
+  dispose() {
+    release(this.group);
+    for (const t of [this.splat, this.free, this.wet, this.map, this.over, this.mass, this.owner]) t.dispose();
+  }
+
+  /** Leaves the see-through sheet out of the picture whenever it would be blank. */
+  trimSheet() {
+    const u = this.uniforms;
+    this.drape.visible = Math.max(u.uSector.value, u.uLines.value, u.uOverlay.value, u.uMassOn.value) > 0.004 || u.uPicked.value >= 0;
   }
 
   private makeLand() {
@@ -289,29 +307,38 @@ export class Ground {
     return false;
   }
 
-  /** Redraws everything that depends on what has been built or who holds what. */
+  /** What stood on each tile when it was last painted, as one number. */
+  private was = new Uint16Array(TILES).fill(0xffff);
+  private kinds = new Map<string, number>();
+  private sick = new Uint8Array(TILES);
+  private nestKey = '?';
+  private ownerKey = '';
+
+  /** Repaints the tiles where something was built, zoned or lost, and the sectors that changed hands. */
   refresh() {
-    const { sim } = this;
-    const px = this.map.image.data as Uint8Array;
+    const { sim, was, kinds } = this;
     const c = new THREE.Color();
     const put = (d: Uint8Array, i: number, hex: number, a: number) => {
       c.set(hex);
       d[i * 4] = c.r * 255; d[i * 4 + 1] = c.g * 255; d[i * 4 + 2] = c.b * 255; d[i * 4 + 3] = a * 255;
     };
+    this.spreadBlight();
+    let changed = false;
     for (let i = 0; i < TILES; i++) {
-      const v = sim.at[i], s = v ? sim.structs[v - 1] : null;
-      if (s) {
-        const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
-          : s.kind === 'wall' || s.kind === 'gate' ? 0x4c4740 : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
-          : s.kind === 'depot' ? 0x8a6a3c
-          : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;
-        put(px, i, hex, 1);
-      } else if (sim.road[i]) put(px, i, 0xf4ead0, 1);
-      else if (sim.zone[i]) put(px, i, sim.zone[i] === Z.Home ? C.home : sim.zone[i] === Z.Shop ? C.shop : C.work, 0.45);
-      else px[i * 4 + 3] = 0;
+      const s = sim.at[i] ? sim.structs[sim.at[i] - 1] : null;
+      let kind = 0;
+      if (s && !(kind = kinds.get(s.kind) ?? 0)) kinds.set(s.kind, (kind = kinds.size + 1));
+      const now = kind * 64 + sim.zone[i] * 8 + sim.road[i];
+      if (now === was[i]) continue;
+      was[i] = now;
+      changed = true;
+      this.paintTile(i, s, put);
     }
-    this.map.needsUpdate = true;
+    if (changed) this.map.needsUpdate = this.splat.needsUpdate = this.free.needsUpdate = true;
 
+    const owners = sim.owners.join();
+    if (owners === this.ownerKey) return;
+    this.ownerKey = owners;
     const op = this.owner.image.data as Uint8Array;
     sim.owners.forEach((o, i) => {
       if (o === Owner.City) put(op, i, 0x35b0a0, 0.3);
@@ -319,28 +346,52 @@ export class Ground {
       else put(op, i, 0xf2ecd8, 0.2);
     });
     this.owner.needsUpdate = true;
-
-    this.paintSplat();
   }
 
-  private paintSplat() {
-    const { sim } = this, t = sim.terrain;
-    const d = this.splat.image.data as Uint8Array, f = this.free.image.data as Uint8Array, w = this.wet.image.data as Uint8Array;
-    const nests = sim.nests().map(sectorCentre);
+  private paintTile(i: number, s: Struct | null, put: (d: Uint8Array, i: number, hex: number, a: number) => void) {
+    const { sim } = this, k = sim.terrain[i], px = this.map.image.data as Uint8Array, d = this.splat.image.data as Uint8Array;
+    if (s) {
+      const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
+        : s.kind === 'wall' || s.kind === 'gate' ? 0x4c4740 : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
+        : s.kind === 'depot' ? 0x8a6a3c
+        : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;
+      put(px, i, hex, 1);
+    } else if (sim.road[i]) put(px, i, 0xf4ead0, 1);
+    else if (sim.zone[i]) put(px, i, sim.zone[i] === Z.Home ? C.home : sim.zone[i] === Z.Shop ? C.shop : C.work, 0.45);
+    else px[i * 4 + 3] = 0;
+
+    const solid = s && s.kind !== 'wall' && s.kind !== 'gate';
+    d[i * 4] = k === T.Forest && !sim.road[i] && !solid ? 255 : 0;
+    d[i * 4 + 2] = this.sick[i];
+    d[i * 4 + 3] = solid ? 255 : s ? 150 : sim.road[i] ? 60 : 0;
+    (this.free.image.data as Uint8Array)[i] = (k === T.Grass || k === T.Forest) && !sim.road[i] && !sim.at[i] && this.sick[i] < 77 ? (sim.zone[i] ? 120 : 255) : 0;
+  }
+
+  /** Sand and water never change, so they are painted once. */
+  private paintShore() {
+    const t = this.sim.terrain, d = this.splat.image.data as Uint8Array, w = this.wet.image.data as Uint8Array;
     for (let z = 0; z < N; z++)
       for (let x = 0; x < N; x++) {
-        const i = idx(x, z), k = t[i], s = sim.at[i] ? sim.structs[sim.at[i] - 1] : null;
-        const solid = s && s.kind !== 'wall' && s.kind !== 'gate';
-        d[i * 4] = k === T.Forest && !sim.road[i] && !solid ? 255 : 0;
+        const i = idx(x, z), k = t[i];
         d[i * 4 + 1] = k === T.Water || k === T.Ford || this.nearWater(x, z) ? 255 : 0;
-        let sick = 0;
-        for (const [nx, nz] of nests) sick = Math.max(sick, Math.min(1, Math.max(0, (24 - Math.hypot(x - nx, z - nz)) / 10)));
-        d[i * 4 + 2] = sick * 255;
-        d[i * 4 + 3] = solid ? 255 : s ? 150 : sim.road[i] ? 60 : 0;
-        f[i] = (k === T.Grass || k === T.Forest) && !sim.road[i] && !sim.at[i] && sick < 0.3 ? (sim.zone[i] ? 120 : 255) : 0;
         w[i] = k === T.Water ? 255 : k === T.Ford ? 110 : 0;
       }
-    this.splat.needsUpdate = this.free.needsUpdate = this.wet.needsUpdate = true;
+    this.wet.needsUpdate = true;
+  }
+
+  /** Works out how sick the land is around each nest. Only when one appears or dies does every tile need painting again. */
+  private spreadBlight() {
+    const key = this.sim.nests().join();
+    if (key === this.nestKey) return;
+    this.nestKey = key;
+    const nests = this.sim.nests().map(sectorCentre);
+    for (let z = 0; z < N; z++)
+      for (let x = 0; x < N; x++) {
+        let sick = 0;
+        for (const [nx, nz] of nests) sick = Math.max(sick, Math.min(1, Math.max(0, (24 - Math.hypot(x - nx, z - nz)) / 10)));
+        this.sick[idx(x, z)] = sick * 255;
+      }
+    this.was.fill(0xffff);
   }
 
   setOverlay(o: Overlay) {
@@ -348,7 +399,7 @@ export class Ground {
     if (o === 'none') return;
     const { sim } = this, px = this.over.image.data as Uint8Array;
     px.fill(0);
-    const set = (i: number, r: number, g: number, b: number, a: number) => px.set([r, g, b, a], i * 4);
+    const set = (i: number, r: number, g: number, b: number, a: number) => { px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = a; };
     if (o === 'waste') {
       for (let i = 0; i < TILES; i++) if (sim.waste[i] > 0.02) set(i, 110, 45, 95, Math.min(210, 40 + sim.waste[i] * 190));
     } else if (o === 'traffic') {

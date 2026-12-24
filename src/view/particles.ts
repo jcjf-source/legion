@@ -73,19 +73,27 @@ export class Puffs {
   }
 
   update(dt: number) {
+    if (!this.list.length && !this.mesh.visible) return;
     const at = this.at.array as Float32Array, tint = this.tint.array as Float32Array;
-    this.list = this.list.filter((p) => (p.age += dt) < p.life);
-    this.list.forEach((p, i) => {
+    let n = 0;
+    for (const p of this.list) {
+      if ((p.age += dt) >= p.life) continue;
+      this.list[n] = p;
       const slow = Math.exp(-p.drag * dt), k = p.age / p.life;
       p.vx *= slow; p.vz *= slow;
       p.vy = p.vy * slow - p.weight * dt;
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       if (p.y < 0.03) { p.y = 0.03; p.vy = 0; }
       const fade = Math.min(1, k * 8) * (this.fire ? (1 - k) * (1 - k) : 1 - k);
-      at.set([p.x, p.y, p.z, p.size + p.grow * Math.sqrt(k)], i * 4);
+      const o = n++ * 4;
+      at[o] = p.x; at[o + 1] = p.y; at[o + 2] = p.z; at[o + 3] = p.size + p.grow * Math.sqrt(k);
       // Fire cools from white through orange to red.
-      tint.set(this.fire ? [p.r, p.g * (1 - k * 0.65), p.b * (1 - k), p.a * fade] : [p.r, p.g, p.b, p.a * fade], i * 4);
-    });
+      tint[o] = p.r;
+      tint[o + 1] = this.fire ? p.g * (1 - k * 0.65) : p.g;
+      tint[o + 2] = this.fire ? p.b * (1 - k) : p.b;
+      tint[o + 3] = p.a * fade;
+    }
+    this.list.length = n;
     this.geo.instanceCount = this.list.length;
     this.mesh.visible = this.list.length > 0;
     for (const a of [this.at, this.tint]) { a.clearUpdateRanges(); a.addUpdateRange(0, this.list.length * 4); a.needsUpdate = true; }
@@ -129,16 +137,22 @@ export class Beams {
   }
 
   update(dt: number) {
-    this.list = this.list.filter((l) => (l.age += dt) < l.life || l.age === dt);
-    this.list.forEach((l, i) => {
-      const f = Math.max(0, 1 - l.age / l.life);
-      (this.a.array as Float32Array).set([l.v[0], l.v[1], l.v[2], l.w], i * 4);
-      (this.b.array as Float32Array).set([l.v[3], l.v[4], l.v[5]], i * 3);
-      (this.c.array as Float32Array).set([l.c[0] * f, l.c[1] * f, l.c[2] * f], i * 3);
-    });
-    this.geo.instanceCount = this.list.length;
-    this.mesh.visible = this.list.length > 0;
-    for (const a of [this.a, this.b, this.c]) a.needsUpdate = true;
+    if (!this.list.length && !this.mesh.visible) return;
+    const a = this.a.array as Float32Array, b = this.b.array as Float32Array, c = this.c.array as Float32Array;
+    let n = 0;
+    for (const l of this.list) {
+      l.age += dt;
+      if (l.age >= l.life && l.age !== dt) continue;
+      this.list[n] = l;
+      const f = Math.max(0, 1 - l.age / l.life), o = n * 4, q = n++ * 3;
+      a[o] = l.v[0]; a[o + 1] = l.v[1]; a[o + 2] = l.v[2]; a[o + 3] = l.w;
+      b[q] = l.v[3]; b[q + 1] = l.v[4]; b[q + 2] = l.v[5];
+      c[q] = l.c[0] * f; c[q + 1] = l.c[1] * f; c[q + 2] = l.c[2] * f;
+    }
+    this.list.length = n;
+    this.geo.instanceCount = n;
+    this.mesh.visible = n > 0;
+    for (const t of [this.a, this.b, this.c]) { t.clearUpdateRanges(); t.addUpdateRange(0, n * t.itemSize); t.needsUpdate = true; }
   }
 }
 
@@ -156,7 +170,7 @@ export class Stains {
     (this.tint.array as Float32Array).fill(-999);
     this.geo.setAttribute('at', this.at);
     this.geo.setAttribute('tint', this.tint);
-    this.geo.instanceCount = most;
+    this.geo.instanceCount = 0;
     this.mesh = new THREE.Mesh(this.geo, new THREE.ShaderMaterial({
       uniforms: { ...env, uClock: this.clock }, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3,
       vertexShader: /* glsl */ `
@@ -186,9 +200,11 @@ export class Stains {
     if (x < 0 || z < 0 || x > N || z > N) return;
     const i = this.next;
     this.next = (i + 1) % this.most;
-    (this.at.array as Float32Array).set([x, z, size, Math.random() * 6.28], i * 4);
-    (this.tint.array as Float32Array).set([c[0], c[1], c[2], this.clock.value], i * 4);
-    this.at.needsUpdate = this.tint.needsUpdate = true;
+    this.geo.instanceCount = Math.max(this.geo.instanceCount, i + 1);
+    const at = this.at.array as Float32Array, tint = this.tint.array as Float32Array, o = i * 4;
+    at[o] = x; at[o + 1] = z; at[o + 2] = size; at[o + 3] = Math.random() * 6.28;
+    tint[o] = c[0]; tint[o + 1] = c[1]; tint[o + 2] = c[2]; tint[o + 3] = this.clock.value;
+    for (const a of [this.at, this.tint]) { a.addUpdateRange(o, 4); a.needsUpdate = true; }
   }
 
   update(dt: number) { this.clock.value += dt; }

@@ -5,7 +5,7 @@ import type { Sim, Struct } from '../sim/sim';
 import { dress } from './env';
 import type { LightField } from './lightfield';
 import { COLORS as C, LOOKS, SINGLE_MODELS, makeModels } from './models';
-import { Shape } from './geometry';
+import { Shape, release } from './geometry';
 import { SURFACE_TABLE } from './surfaces';
 
 const TABLE = `const float KINDS[${SURFACE_TABLE.length * 5}] = float[](${SURFACE_TABLE.flat().map((v) => v.toFixed(3)).join(', ')});`;
@@ -126,6 +126,8 @@ class Batch {
     this.all[this.n * 20 + 19] = lit;
     this.n++;
   }
+  /** Stretches one entry upwards, which is all a rising building does. */
+  raise(i: number, tall: number) { this.all[i * 20 + 5] = tall; }
   /** Copies the visible part of the list across. */
   end(seen: (x: number, z: number) => boolean) {
     if (this.n > this.cap) this.reserve(Math.max(this.n, this.cap * 2));
@@ -141,17 +143,28 @@ class Batch {
     this.mesh.count = k;
     this.mesh.visible = k > 0;
     if (!k) return;
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor!.needsUpdate = true;
-    this.lit.needsUpdate = true;
+    for (const a of [this.mesh.instanceMatrix, this.mesh.instanceColor!, this.lit]) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, k * a.itemSize);
+      a.needsUpdate = true;
+    }
   }
 }
 
 const mat4 = new THREE.Matrix4(), quat = new THREE.Quaternion(), pos = new THREE.Vector3(), scl = new THREE.Vector3();
 const UP = new THREE.Vector3(0, 1, 0);
+/** Seconds a new building takes to rise out of the ground. */
+const RISE = 0.6;
+/** A level rectangle, facing up. */
+const flat = (s: Shape, x0: number, z0: number, x1: number, z1: number, y: number, c: number) =>
+  s.quad([x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0], c);
 function place(x: number, y: number, z: number, yaw = 0, s = 1, sy = s) {
   return mat4.compose(pos.set(x, y, z), quat.setFromAxisAngle(UP, yaw), scl.set(s, sy, s));
 }
+
+/** A 24 by 24 block of map: which trees could grow there, by species, and the ones drawn now. */
+interface Wood { spots: number[][]; meshes: (THREE.InstancedMesh | null)[]; mid: number[]; stale: boolean }
+const BLOCK = 24, BLOCKS = N / BLOCK;
 
 const TREES = [['pine', 'pineFar'], ['oak', 'oakFar'], ['birch', 'oakFar']];
 
@@ -161,18 +174,22 @@ export class Buildings {
   scenery = new THREE.Group();
   private batches: Record<string, Batch> = {};
   private roads: THREE.Mesh;
+  private lots: THREE.Mesh;
   private zones: THREE.Mesh;
-  private trees: THREE.InstancedMesh[] = [];
+  private woods: Wood[] = [];
   private models = makeModels();
   private white = new THREE.Color(1, 1, 1);
   private tint = new THREE.Color();
-  private roadKey = '';
+  private roadWas = new Uint8Array(TILES);
+  private lotWas = new Uint8Array(TILES);
   /** When each building was first drawn, so new ones can rise out of the ground. */
   private born = new Map<number, number>();
   private first = true;
-  private settleAt = 0;
+  /** Entries still on their way up, with their full height. */
+  private rising: { b: Batch; at: number; full: number; born: number }[] = [];
+  private bornNow = -10;
 
-  constructor(private sim: Sim, private lights: LightField) {
+  constructor(private sim: Sim, private lights: LightField, private sees: (x: number, z: number, margin: number, y?: number) => boolean) {
     const mat = litMaterial();
     for (const [name, geo] of Object.entries(this.models)) {
       if (/^(pine|oak|birch|car)/.test(name)) continue;
@@ -195,8 +212,20 @@ export class Buildings {
         rough = mix(rough, 0.1, mirror);`,
     }));
     this.roads.receiveShadow = true;
+    // Lawns and yards change with every building, streets hardly ever, so they are kept apart.
+    this.lots = new THREE.Mesh(new Shape().build(), this.roads.material);
+    this.lots.receiveShadow = true;
+    this.roads.renderOrder = this.lots.renderOrder = 1;
     this.zones = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false }), { key: 'zone' }));
-    this.group.add(this.roads, this.zones);
+    this.group.add(this.roads, this.lots, this.zones);
+    this.seedWoods();
+  }
+
+  dispose() {
+    release(this.group);
+    release(this.scenery);
+    this.treeMat.dispose();
+    for (const g of this.shapes) g?.dispose();
   }
 
   carGeometry() { return this.models.car; }
@@ -204,17 +233,17 @@ export class Buildings {
   refresh(now: number) {
     const { sim } = this;
     for (const b of Object.values(this.batches)) b.begin();
-    let growing = false;
+    this.rising.length = 0;
     for (const s of sim.structs) {
       if (!s) continue;
       if (!this.born.has(s.id)) this.born.set(s.id, this.first ? -10 : now);
-      const age = (now - this.born.get(s.id)!) / 0.6;
-      let rise = 1;
-      if (age < 1) { growing = true; rise = 0.15 + 0.85 * (1 - Math.pow(1 - Math.max(0, age), 3)); }
-      this.addStruct(s, rise);
+      this.bornNow = this.born.get(s.id)!;
+      if (now - this.bornNow >= RISE) this.bornNow = -10;
+      this.addStruct(s);
     }
+    this.bornNow = -10;
     this.first = false;
-    this.settleAt = growing ? now : 0;
+    this.lift(now);
     for (const n of sim.nests()) {
       const [x, z] = sectorCentre(n);
       this.batches.nest.add(place(x, 0, z, n, n === 2 ? 2.4 : 1.6), this.white, 1);
@@ -230,6 +259,27 @@ export class Buildings {
     this.showSeen();
     this.drawGround();
     this.plantTrees();
+  }
+
+  /** Sets the height of everything still rising, and gives back the batches it touched. */
+  private lift(now: number): Set<Batch> {
+    const touched = new Set<Batch>();
+    this.rising = this.rising.filter((r) => {
+      const age = (now - r.born) / RISE;
+      r.b.raise(r.at, r.full * (age < 1 ? 0.15 + 0.85 * (1 - Math.pow(1 - Math.max(0, age), 3)) : 1));
+      touched.add(r.b);
+      return age < 1;
+    });
+    return touched;
+  }
+
+  /** Moves on the buildings that are still rising, and nothing else. */
+  grow(now: number) { for (const b of this.lift(now)) b.end(this.seen); }
+
+  /** Adds a part of a building, and remembers it if the building is new. */
+  private put(b: Batch, m: THREE.Matrix4, tint: THREE.Color, lit: number) {
+    if (this.bornNow > -10) this.rising.push({ b, at: b.n, full: m.elements[5], born: this.bornNow });
+    b.add(m, tint, lit);
   }
 
   /** Street lamps, plus the glow that every other light source throws on the ground at night. */
@@ -267,24 +317,19 @@ export class Buildings {
     lights.endStill();
   }
 
-  private frustum = new THREE.Frustum();
-  private seen = (x: number, z: number) => {
-    // Generous, so tall neighbours just out of view still drop their shadows into it.
-    for (const p of this.frustum.planes) if (p.normal.x * x + p.normal.y * 1.5 + p.normal.z * z + p.constant < -7) return false;
-    return true;
-  };
+  // Generous, so tall neighbours just out of view still drop their shadows into it.
+  private seen = (x: number, z: number) => this.sees(x, z, 7, 1.5);
   /** Call after the camera has moved. */
-  look(cam: THREE.Camera, trim: boolean) {
-    this.frustum.setFromProjectionMatrix(mat4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+  look(trim: boolean) {
     Batch.trim = trim;
     this.showSeen();
   }
   private showSeen() { for (const b of Object.values(this.batches)) b.end(this.seen); }
 
   /** True while new buildings are still rising and the batches need another pass. */
-  get unsettled() { return this.settleAt > 0; }
+  get unsettled() { return this.rising.length > 0; }
 
-  private addStruct(s: Struct, rise: number) {
+  private addStruct(s: Struct) {
     const x = s.x + s.size / 2, z = s.z + s.size / 2;
     const hurt = s.hp / s.max;
     const dark = (s.power > 0 || s.kind === 'wall' || s.kind === 'gate' ? 1 : 0.62) * (hurt < 1 ? 0.45 + 0.55 * hurt : 1);
@@ -295,31 +340,31 @@ export class Buildings {
       this.tint.multiplyScalar(v);
       // Same plans, but no two streets share a skyline.
       const tall = s.level > 1 ? 0.8 + hash01(s.x * 71 + s.z * 193) * 0.5 : 1;
-      this.batches[`${s.kind}${s.level}${Math.floor(r * LOOKS)}`].add(place(x, 0.01, z, this.facing(s), 1, rise * tall), this.tint, lit);
+      this.put(this.batches[`${s.kind}${s.level}${Math.floor(r * LOOKS)}`], place(x, 0.01, z, this.facing(s), 1, tall), this.tint, lit);
       return;
     }
-    if (s.kind === 'wall') { this.addWall(s, x, z, rise); return; }
+    if (s.kind === 'wall') { this.addWall(s, x, z); return; }
     if (s.kind === 'gate') {
       const along = this.sim.road[idx(Math.min(N - 1, s.x + 1), s.z)] || this.sim.road[idx(Math.max(0, s.x - 1), s.z)];
-      this.batches.gate.add(place(x, 0.02, z, along ? Math.PI / 2 : 0, 1, rise), this.tint, 1);
+      this.put(this.batches.gate, place(x, 0.02, z, along ? Math.PI / 2 : 0), this.tint, 1);
       return;
     }
     // Improved towers wear a gold band per extra level.
     if (s.kind === 'gun' || s.kind === 'arc' || s.kind === 'mortar')
-      for (let n = 1; n < s.level; n++) this.batches.band.add(place(x, (n - 1) * 0.2 - (s.kind === 'mortar' ? 0.2 : 0), z, 0, s.kind === 'mortar' ? 1.25 : 1, rise), this.tint, 0);
-    for (const name of SINGLE_MODELS[s.kind] ?? []) this.batches[name].add(place(x, 0.01, z, 0, 1, rise), this.tint, lit);
+      for (let n = 1; n < s.level; n++) this.put(this.batches.band, place(x, (n - 1) * 0.2 - (s.kind === 'mortar' ? 0.2 : 0), z, 0, s.kind === 'mortar' ? 1.25 : 1, 1), this.tint, 0);
+    for (const name of SINGLE_MODELS[s.kind] ?? []) this.put(this.batches[name], place(x, 0.01, z), this.tint, lit);
   }
 
-  private addWall(s: Struct, x: number, z: number, rise: number) {
+  private addWall(s: Struct, x: number, z: number) {
     const link = (dx: number, dz: number) => {
       const k = this.sim.structAt(s.x + dx, s.z + dz)?.kind;
       return k === 'wall' || k === 'gate';
     };
     const ew = link(1, 0) || link(-1, 0), ns = link(0, 1) || link(0, -1);
     const corner = (ew && ns) || (!ew && !ns) || (s.x + s.z) % 6 === 0;
-    if (ew || !ns) this.batches.wall.add(place(x, 0, z, 0, 1, rise), this.tint, 0);
-    if (ns) this.batches.wall.add(place(x, 0, z, Math.PI / 2, 1, rise), this.tint, 0);
-    if (corner) this.batches.wallpost.add(place(x, 0, z, 0, 1, rise), this.tint, (s.x + s.z) % 6 === 0 ? 1 : 0.05);
+    if (ew || !ns) this.put(this.batches.wall, place(x, 0, z), this.tint, 0);
+    if (ns) this.put(this.batches.wall, place(x, 0, z, Math.PI / 2), this.tint, 0);
+    if (corner) this.put(this.batches.wallpost, place(x, 0, z), this.tint, (s.x + s.z) % 6 === 0 ? 1 : 0.05);
   }
 
   /** Turn the front door to the nearest road. */
@@ -332,114 +377,155 @@ export class Buildings {
 
   private drawGround() {
     const { sim } = this;
-    const road = new Shape(), zone = new Shape();
-    const flat = (s: Shape, x0: number, z0: number, x1: number, z1: number, y: number, c: number) =>
-      s.quad([x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0], c);
+    let streets = false, plots = false;
+    for (let i = 0; i < TILES; i++) {
+      const road = sim.road[i], lot = road ? 0 : sim.zone[i] * 2 + (sim.at[i] ? 1 : 0);
+      if (road !== this.roadWas[i]) { this.roadWas[i] = road; streets = true; }
+      if (lot !== this.lotWas[i]) { plots ||= lot > 1 || this.lotWas[i] > 1; this.lotWas[i] = lot; }
+    }
+    if (streets) this.drawStreets();
+    if (!plots) return;
+    const lots = new Shape(), zone = new Shape();
+    for (let i = 0; i < TILES; i++) {
+      if (this.lotWas[i] < 2) continue;
+      const x = i % N, z = (i - x) / N, k = sim.zone[i];
+      // Empty plots show their zone. Built ones get a lawn, paving or a yard.
+      if (!sim.at[i]) flat(zone, x + 0.06, z + 0.06, x + 0.94, z + 0.94, 0.012, k === Z.Home ? C.home : k === Z.Shop ? C.shop : C.work);
+      else flat(lots, x, z, x + 1, z + 1, 0.012, k === Z.Home ? (hash01(i) < 0.5 ? 0x6d8c42 : 0x7a9449) : k === Z.Shop ? 0xa8a090 : 0x837d72);
+    }
+    this.lots.geometry.dispose();
+    this.lots.geometry = lots.build();
+    this.lots.visible = lots.pos.length > 0;
+    this.zones.geometry.dispose();
+    this.zones.geometry = zone.build();
+    this.zones.visible = zone.pos.length > 0;
+  }
+
+  private drawStreets() {
+    const { sim } = this;
+    const road = new Shape();
     const has = (x: number, z: number) => inside(x, z) && sim.road[idx(x, z)] > 0;
-    let key = '';
-    for (let i = 0; i < TILES; i++) if (sim.road[i] || sim.zone[i]) key += `${i}${sim.road[i]}${sim.zone[i]}${sim.at[i] ? 1 : 0},`;
-    if (key === this.roadKey) return;
-    this.roadKey = key;
     for (let z = 0; z < N; z++)
       for (let x = 0; x < N; x++) {
         const i = idx(x, z);
-        if (sim.road[i]) {
-          const t = sim.terrain[i], wet = t === T.Water || t === T.Ford, y = wet ? 0.05 : 0.015;
-          if (wet) road.box(x + 0.5, -0.4, z + 0.5, 1, 0.44, 0.9, C.stoneDark);
-          flat(road, x, z, x + 1, z + 1, y, C.kerb);
-          const w = has(x - 1, z), e = has(x + 1, z), n = has(x, z - 1), s = has(x, z + 1), big = sim.road[i] === 2, k = big ? 0.05 : 0.13;
-          flat(road, x + (w ? 0 : k), z + k, x + 1 - (e ? 0 : k), z + 1 - k, y + 0.006, C.road);
-          if (n || s) flat(road, x + k, z + (n ? 0 : k), x + 1 - k, z + 1 - (s ? 0 : k), y + 0.007, C.road);
-          const crossing = +w + +e + +n + +s > 2;
-          // Zebra stripes where a street meets a junction
-          const busy = (a: number, b: number) => has(a, b) && +has(a - 1, b) + +has(a + 1, b) + +has(a, b - 1) + +has(a, b + 1) > 2;
-          if (!crossing && !wet) for (let q = 0; q < 5; q++) {
-            const o = 0.2 + q * 0.13;
-            if (busy(x + 1, z)) flat(road, x + 0.84, z + o, x + 0.98, z + o + 0.07, y + 0.0165, C.dash);
-            if (busy(x - 1, z)) flat(road, x + 0.02, z + o, x + 0.16, z + o + 0.07, y + 0.0165, C.dash);
-            if (busy(x, z + 1)) flat(road, x + o, z + 0.84, x + o + 0.07, z + 0.98, y + 0.0165, C.dash);
-            if (busy(x, z - 1)) flat(road, x + o, z + 0.02, x + o + 0.07, z + 0.16, y + 0.0165, C.dash);
-          }
-          if (big) {
-            if (!crossing && (w || e) && !n && !s) flat(road, x, z + 0.46, x + 1, z + 0.54, y + 0.016, C.grassDark);
-            if (!crossing && (n || s) && !w && !e) flat(road, x + 0.46, z, x + 0.54, z + 1, y + 0.016, C.grassDark);
-            const lane = (a: number) => {
-              if (!crossing && (w || e) && !n && !s) flat(road, x + 0.3, z + a - 0.012, x + 0.7, z + a + 0.012, y + 0.015, C.dash);
-              if (!crossing && (n || s) && !w && !e) flat(road, x + a - 0.012, z + 0.3, x + a + 0.012, z + 0.7, y + 0.015, C.dash);
-            };
-            lane(0.26);
-            lane(0.74);
-            continue;
-          }
-          if (!crossing && (w || e) && !n && !s) flat(road, x + 0.28, z + 0.475, x + 0.72, z + 0.525, y + 0.014, C.dash);
-          if (!crossing && (n || s) && !w && !e) flat(road, x + 0.475, z + 0.28, x + 0.525, z + 0.72, y + 0.014, C.dash);
-        } else if (sim.zone[i]) {
-          const c = sim.zone[i] === Z.Home ? C.home : sim.zone[i] === Z.Shop ? C.shop : C.work;
-          // Empty plots show their zone. Built ones get a lawn, paving or a yard.
-          if (!sim.at[i]) flat(zone, x + 0.06, z + 0.06, x + 0.94, z + 0.94, 0.012, c);
-          else flat(road, x, z, x + 1, z + 1, 0.012, sim.zone[i] === Z.Home ? (hash01(i) < 0.5 ? 0x6d8c42 : 0x7a9449) : sim.zone[i] === Z.Shop ? 0xa8a090 : 0x837d72);
+        if (!sim.road[i]) continue;
+        const t = sim.terrain[i], wet = t === T.Water || t === T.Ford, y = wet ? 0.05 : 0.015;
+        if (wet) road.box(x + 0.5, -0.4, z + 0.5, 1, 0.44, 0.9, C.stoneDark);
+        flat(road, x, z, x + 1, z + 1, y, C.kerb);
+        const w = has(x - 1, z), e = has(x + 1, z), n = has(x, z - 1), s = has(x, z + 1), big = sim.road[i] === 2, k = big ? 0.05 : 0.13;
+        flat(road, x + (w ? 0 : k), z + k, x + 1 - (e ? 0 : k), z + 1 - k, y + 0.006, C.road);
+        if (n || s) flat(road, x + k, z + (n ? 0 : k), x + 1 - k, z + 1 - (s ? 0 : k), y + 0.007, C.road);
+        const crossing = +w + +e + +n + +s > 2;
+        // Zebra stripes where a street meets a junction
+        const busy = (a: number, b: number) => has(a, b) && +has(a - 1, b) + +has(a + 1, b) + +has(a, b - 1) + +has(a, b + 1) > 2;
+        if (!crossing && !wet) for (let q = 0; q < 5; q++) {
+          const o = 0.2 + q * 0.13;
+          if (busy(x + 1, z)) flat(road, x + 0.84, z + o, x + 0.98, z + o + 0.07, y + 0.0165, C.dash);
+          if (busy(x - 1, z)) flat(road, x + 0.02, z + o, x + 0.16, z + o + 0.07, y + 0.0165, C.dash);
+          if (busy(x, z + 1)) flat(road, x + o, z + 0.84, x + o + 0.07, z + 0.98, y + 0.0165, C.dash);
+          if (busy(x, z - 1)) flat(road, x + o, z + 0.02, x + o + 0.07, z + 0.16, y + 0.0165, C.dash);
         }
+        if (big) {
+          if (!crossing && (w || e) && !n && !s) flat(road, x, z + 0.46, x + 1, z + 0.54, y + 0.016, C.grassDark);
+          if (!crossing && (n || s) && !w && !e) flat(road, x + 0.46, z, x + 0.54, z + 1, y + 0.016, C.grassDark);
+          const lane = (a: number) => {
+            if (!crossing && (w || e) && !n && !s) flat(road, x + 0.3, z + a - 0.012, x + 0.7, z + a + 0.012, y + 0.015, C.dash);
+            if (!crossing && (n || s) && !w && !e) flat(road, x + a - 0.012, z + 0.3, x + a + 0.012, z + 0.7, y + 0.015, C.dash);
+          };
+          lane(0.26);
+          lane(0.74);
+          continue;
+        }
+        if (!crossing && (w || e) && !n && !s) flat(road, x + 0.28, z + 0.475, x + 0.72, z + 0.525, y + 0.014, C.dash);
+        if (!crossing && (n || s) && !w && !e) flat(road, x + 0.475, z + 0.28, x + 0.525, z + 0.72, y + 0.014, C.dash);
       }
     this.roads.geometry.dispose();
     this.roads.geometry = road.build();
-    this.zones.geometry.dispose();
-    this.zones.geometry = zone.build();
+    this.roads.visible = road.pos.length > 0;
   }
 
-  private treeKey = '';
-  private plantTrees() {
+  private treeMat = leafMaterial();
+  /** 1 where trees may stand now. */
+  private open = new Uint8Array(TILES);
+  private nearNest = new Uint8Array(TILES);
+  private nestKey = '';
+
+  /** Decides once and for all where trees would stand on an empty map. */
+  private seedWoods() {
     const { sim } = this;
-    const nests = sim.nests().map(sectorCentre);
-    const key = `${this.roadKey.length}|${nests.join()}|${sim.structs.length}`;
-    if (key === this.treeKey) return;
-    this.treeKey = key;
-    // One batch per sector and species, so off-screen woods cost nothing.
-    for (const t of this.trees) { this.scenery.remove(t); t.dispose(); }
-    this.trees = [];
-    const mat = (this.treeMat ??= leafMaterial());
-    for (let sx = 0; sx < 6; sx++)
-      for (let sz = 0; sz < 6; sz++) {
-        const lists: number[][] = [[], [], []];
-        for (let z = sz * 24; z < sz * 24 + 24; z++)
-          for (let x = sx * 24; x < sx * 24 + 24; x++) {
-            const i = idx(x, z);
-            if (sim.road[i] || sim.at[i] || sim.zone[i]) continue;
-            const t = sim.terrain[i], r = hash01(i + 99);
-            if (nests.some(([nx, nz]) => Math.hypot(nx - x, nz - z) < 16)) continue;
-            if (t === T.Forest || (t === T.Grass && r < 0.03)) {
-              const pick = hash01(i * 3), kind = pick < 0.5 ? 0 : pick < 0.88 ? 1 : 2;
-              lists[kind].push(i);
-              // Woods are thicker than one tree a tile.
-              if (t === T.Forest && hash01(i * 13) < 0.45) lists[kind].push(i + TILES);
-            }
+    for (let sx = 0; sx < BLOCKS; sx++)
+      for (let sz = 0; sz < BLOCKS; sz++) {
+        const spots: number[][] = [[], [], []];
+        for (let z = sz * BLOCK; z < (sz + 1) * BLOCK; z++)
+          for (let x = sx * BLOCK; x < (sx + 1) * BLOCK; x++) {
+            const i = idx(x, z), t = sim.terrain[i];
+            if (t !== T.Forest && (t !== T.Grass || hash01(i + 99) >= 0.03)) continue;
+            const pick = hash01(i * 3), kind = pick < 0.5 ? 0 : pick < 0.88 ? 1 : 2;
+            spots[kind].push(i);
+            // Woods are thicker than one tree a tile.
+            if (t === T.Forest && hash01(i * 13) < 0.45) spots[kind].push(i + TILES);
           }
-        lists.forEach((list, k) => {
-          if (!list.length) return;
-          const geo = this.treeShape(k), full = geo.userData.full as number, m = new THREE.InstancedMesh(geo, mat, list.length);
-          const mid = [sx * 24 + 12, sz * 24 + 12];
-          // The plain shape is enough for shadows, and for woods in the distance.
-          m.onBeforeShadow = () => geo.setDrawRange(full, Infinity);
-          m.onBeforeRender = () => {
-            const off = Math.hypot(Math.max(0, Math.abs(mid[0] - this.eyeX) - 12), Math.max(0, Math.abs(mid[1] - this.eyeZ) - 12));
-            if (off < this.detail) geo.setDrawRange(0, full); else geo.setDrawRange(full, Infinity);
-          };
-          list.forEach((code, n) => {
-            const i = code % TILES, a = hash01(code * 5), b = hash01(code * 11), s = 0.8 + hash01(code * 17) * 0.85;
-            m.setMatrixAt(n, place((i % N) + 0.1 + a * 0.8, 0, Math.floor(i / N) + 0.1 + b * 0.8, a * 6, s));
-            const v = 0.75 + b * 0.45, warm = hash01(code * 23);
-            // Now and then one has turned for autumn.
-            if (k && warm < 0.07) this.tint.setRGB(2.1, 1.0, 0.45);
-            else this.tint.setRGB(v * (0.9 + warm * 0.3), v, v * (0.8 + warm * 0.2));
-            m.setColorAt(n, this.tint);
-          });
-          m.castShadow = m.receiveShadow = true;
-          m.computeBoundingSphere();
-          this.trees.push(m);
-          this.scenery.add(m);
-        });
+        this.woods.push({ spots, meshes: [null, null, null], mid: [(sx + 0.5) * BLOCK, (sz + 0.5) * BLOCK], stale: false });
       }
   }
-  private treeMat?: THREE.Material;
+
+  /** Clears trees for whatever has been built, and lets them back where it is gone. Only blocks that changed are redone. */
+  private plantTrees() {
+    const { sim, open, nearNest } = this;
+    const nests = sim.nests().map(sectorCentre);
+    if (nests.join() !== this.nestKey) {
+      this.nestKey = nests.join();
+      for (let i = 0; i < TILES; i++) nearNest[i] = +nests.some(([nx, nz]) => Math.hypot(nx - (i % N), nz - Math.floor(i / N)) < 16);
+    }
+    for (const w of this.woods) {
+      for (const list of w.spots)
+        for (const code of list) {
+          const i = code % TILES, now = +!(sim.road[i] || sim.at[i] || sim.zone[i] || nearNest[i]);
+          // Nothing grows back in the middle of a battle.
+          if (now === open[i] || (now && sim.attacking && w.meshes.some(Boolean))) continue;
+          open[i] = now;
+          w.stale = true;
+        }
+      if (w.stale) this.plantBlock(w);
+      w.stale = false;
+    }
+  }
+
+  private plantBlock(w: Wood) {
+    w.spots.forEach((list, k) => {
+      let m = w.meshes[k], n = 0;
+      if (!list.length) return;
+      if (!m) {
+        // One batch per block and species, so off-screen woods cost nothing.
+        const geo = this.treeShape(k), full = geo.userData.full as number;
+        m = w.meshes[k] = new THREE.InstancedMesh(geo, this.treeMat, list.length);
+        // The plain shape is enough for shadows, and for woods in the distance.
+        m.onBeforeShadow = () => geo.setDrawRange(full, Infinity);
+        m.onBeforeRender = () => {
+          const off = Math.hypot(Math.max(0, Math.abs(w.mid[0] - this.eyeX) - 12), Math.max(0, Math.abs(w.mid[1] - this.eyeZ) - 12));
+          if (off < this.detail) geo.setDrawRange(0, full); else geo.setDrawRange(full, Infinity);
+        };
+        m.castShadow = m.receiveShadow = true;
+        this.scenery.add(m);
+      }
+      for (const code of list) {
+        const i = code % TILES;
+        if (!this.open[i]) continue;
+        const a = hash01(code * 5), b = hash01(code * 11), s = 0.8 + hash01(code * 17) * 0.85;
+        m.setMatrixAt(n, place((i % N) + 0.1 + a * 0.8, 0, Math.floor(i / N) + 0.1 + b * 0.8, a * 6, s));
+        const v = 0.75 + b * 0.45, warm = hash01(code * 23);
+        // Now and then one has turned for autumn.
+        if (k && warm < 0.07) this.tint.setRGB(2.1, 1.0, 0.45);
+        else this.tint.setRGB(v * (0.9 + warm * 0.3), v, v * (0.8 + warm * 0.2));
+        m.setColorAt(n++, this.tint);
+      }
+      m.count = n;
+      m.visible = n > 0;
+      if (!n) return;
+      m.instanceMatrix.needsUpdate = m.instanceColor!.needsUpdate = true;
+      m.computeBoundingSphere();
+    });
+  }
   private detail = 0;
   private eyeX = 0;
   private eyeZ = 0;
@@ -457,6 +543,20 @@ export class Buildings {
     }
     geo.userData.full = near.getAttribute('position').count;
     return (this.shapes[k] = geo);
+  }
+
+  /** How tall a building stands, for working out where it is on screen. */
+  tall(s: Struct): number {
+    const zoned = s.kind === 'home' || s.kind === 'shop' || s.kind === 'work';
+    const top = (name: string) => {
+      const g = this.models[name];
+      if (!g) return 0;
+      if (!g.boundingBox) g.computeBoundingBox();
+      return g.boundingBox!.max.y;
+    };
+    if (zoned) return top(`${s.kind}${s.level}${Math.floor(hash01(s.x * 131 + s.z * 17) * LOOKS)}`) * (s.level > 1 ? 0.8 + hash01(s.x * 71 + s.z * 193) * 0.5 : 1);
+    const parts = [...(SINGLE_MODELS[s.kind] ?? [s.kind]), ...(s.kind === 'gun' ? ['gunhead'] : s.kind === 'mortar' ? ['mortarhead'] : [])];
+    return Math.max(0.3, ...parts.map(top));
   }
 
   /** Woods within `detail` tiles of the view's centre are drawn in full, the rest as plain shapes. */

@@ -43,15 +43,15 @@ export const KINDS: Record<Kind, KindDef> = {
   depot: { name: 'Ammo depot', size: 2, hp: 500, cost: 700, upkeep: 12, power: 1, lure: 90, stores: true },
   wall: { name: 'Wall', size: 1, hp: 320, cost: 12, upkeep: 0.1 },
   gate: { name: 'Gate', size: 1, hp: 240, cost: 40, upkeep: 0.5 },
-  gun: { name: 'Gun tower', size: 1, hp: 260, cost: 300, upkeep: 5, power: 2, lure: 180 },
-  arc: { name: 'Arc tower', size: 1, hp: 320, cost: 550, upkeep: 9, power: 5, lure: 180 },
-  mortar: { name: 'Mortar', size: 1, hp: 220, cost: 800, upkeep: 12, power: 4, lure: 180 },
+  gun: { name: 'Gun tower', size: 1, hp: 260, cost: 300, upkeep: 4, power: 2, lure: 180 },
+  arc: { name: 'Arc tower', size: 1, hp: 320, cost: 550, upkeep: 7, power: 5, lure: 180 },
+  mortar: { name: 'Mortar', size: 1, hp: 220, cost: 800, upkeep: 9, power: 4, lure: 180 },
 };
 
 export const WEAPONS = {
-  gun: { range: 8.5, min: 0, cooldown: 0.2, damage: 9 },
+  gun: { range: 8.5, min: 0, cooldown: 0.25, damage: 9 },
   arc: { range: 4.6, min: 0, cooldown: 0.8, damage: 24, targets: 10 },
-  mortar: { range: 17, min: 4, cooldown: 2.4, damage: 22, splash: 2.1, flight: 0.9 },
+  mortar: { range: 17, min: 4, cooldown: 2.4, damage: 18, splash: 2.1, flight: 0.9 },
 } as const;
 
 /** Shots a full tower holds. The arc tower runs on power alone. */
@@ -88,20 +88,20 @@ export const CROWD = 4500;
 
 export const CREATURE = {
   hp: 20,
-  hpGrowth: 0.08, // extra health per siege survived
   speed: 2.4, // tiles per second on a road
   dps: 6,
   climbSpeed: 0.35,
 };
 
 /** What a creature can be. The hive breeds more of whichever answers the defence that hurt it most. */
-export const enum Breed { Plain, Climber, Shelled, Runner, Breaker }
+export const enum Breed { Plain, Climber, Shelled, Runner, Breaker, Grounded }
 export const BREEDS = [
-  { name: 'Drone', hp: 1, speed: 1, dps: 1, gun: 1, mortar: 1 },
-  { name: 'Climber', hp: 0.7, speed: 1, dps: 1, gun: 1, mortar: 1 },
-  { name: 'Shellback', hp: 1.2, speed: 0.9, dps: 1, gun: 0.35, mortar: 1 },
-  { name: 'Runner', hp: 0.6, speed: 1.6, dps: 0.8, gun: 1, mortar: 0.2 },
-  { name: 'Breaker', hp: 28, speed: 0.6, dps: 16, gun: 1, mortar: 1 },
+  { name: 'Drone', hp: 1, speed: 1, dps: 1, gun: 1, arc: 1, mortar: 1 },
+  { name: 'Climber', hp: 1, speed: 1, dps: 1, gun: 1, arc: 1, mortar: 1 },
+  { name: 'Shellback', hp: 1.2, speed: 0.9, dps: 1, gun: 0.35, arc: 1, mortar: 1 },
+  { name: 'Runner', hp: 0.8, speed: 1.6, dps: 0.8, gun: 1, arc: 1, mortar: 0.2 },
+  { name: 'Breaker', hp: 28, speed: 0.6, dps: 16, gun: 1, arc: 1, mortar: 1 },
+  { name: 'Grounded', hp: 1, speed: 1, dps: 1, gun: 1, arc: 0.4, mortar: 1 },
 ];
 export const BREAKER_FROM = 10; // first siege that brings breakers
 export const BREAKER_EVERY = 300; // one per this many creatures
@@ -109,7 +109,9 @@ export const BREAKER_EVERY = 300; // one per this many creatures
 export const SLOW_LEARNER = 10;
 export const MAX_BRED = 0.85; // most of a horde that can be specially bred
 
-export type Trait = 'climb' | 'shell' | 'run';
+export type Trait = 'climb' | 'shell' | 'run' | 'ground';
+/** Share of the horde stopped by walls, or of the damage done by one weapon, that makes the hive answer it. */
+export const TRIGGER: Record<Trait, number> = { climb: 0.16, shell: 0.44, run: 0.56, ground: 0.5 };
 
 export type TechId =
   | 'masonry' | 'drills' | 'magazines' | 'concrete' | 'turbines' | 'grid' | 'optics' | 'filters' | 'crews' | 'coils' | 'powder' | 'expedition';
@@ -131,14 +133,14 @@ export const TECHS: TechDef[] = [
   { id: 'coils', name: 'Forked coils', age: 1, wave: 20, cost: 14000, text: 'Arc towers hit twice as many creatures' },
   { id: 'powder', name: 'Heavy powder', age: 1, wave: 22, cost: 14000, text: 'Mortar blasts are 30% wider' },
   { id: 'concrete', name: 'Reinforced concrete', age: 1, wave: 27, cost: 18000, text: 'Walls and gates are twice as strong again' },
-  { id: 'expedition', name: 'Expedition force', age: 2, wave: 33, cost: 15000, text: 'Lets you march on the Maw from a neighbouring sector' },
+  { id: 'expedition', name: 'Expedition force', age: 2, wave: 33, cost: 8000, text: 'Lets you march on the Maw from a neighbouring sector' },
 ];
 
 export type PolicyId = 'curfew' | 'conscription' | 'rationing';
 export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
   { id: 'curfew', name: 'Siege curfew', text: 'Clears the roads for ammo in a siege, but income halves while it lasts' },
   { id: 'conscription', name: 'Conscription', text: 'Towers fire 25% faster, and income drops by 20%' },
-  { id: 'rationing', name: 'Power rationing', text: 'Buildings use 40% less power, but stop growing taller' },
+  { id: 'rationing', name: 'Power rationing', text: 'Buildings use 40% less power, but stop growing taller, and shops and industry earn 12% less' },
 ];
 
 /** What a player can build once this many sieges are behind them. Anything not listed is there from the start. */
@@ -157,9 +159,9 @@ export const BLIGHT_EVERY = 5;
 export const BIG_EVERY = 5;
 export const BIG_SIZE = 1.3;
 
-export const MARCH_COST = 12000;
+export const MARCH_COST = 6000;
 export const HIVE_HEARTS = 5;
-export const HEART_HP = 26000;
+export const HEART_HP = 36000;
 /** Tiles around the hive's heart where nothing can be built. */
 export const HEART_ROOM = 6;
 /** Towers further from the heart than this cannot hurt it, whatever their range. */
@@ -167,6 +169,12 @@ export const HEART_REACH = 20;
 /** A broken heart provokes one siege this much bigger than usual, but every later horde is smaller by HEART_LOSS. */
 export const HEART_RAGE = 1.25;
 export const HEART_LOSS = 0.13;
+/** Paid for each broken heart, and the seconds to catch your breath before the hive's answer. */
+export const HEART_PAY = 5000;
+export const HEART_PAUSE = 60;
+/** Share of the usual damage a heart takes during a siege, and what it regrows per siege when left alone. */
+export const HEART_GUARD = 0.35;
+export const HEART_REGROW = 0.1;
 /** How hard each weapon hits the heart, compared with one creature. */
 export const HEART_HIT = { gun: 1, arc: 3, mortar: 6 } as const;
 
@@ -175,10 +183,18 @@ export const PATH = { road: 10, avenue: 8, grass: 24, forest: 42, ford: 45, wall
 
 export const FIRST_SIEGE_DAYS = 8;
 export const SIEGE_GAP_DAYS = 10;
-export const SIEGE_TIMEOUT = 220; // seconds before leftover creatures slink home
-/** Horde size by siege. Climbs steadily while the city is confined, then more gently as health takes over. */
+export const SIEGE_TIMEOUT = 220; // seconds before the last few creatures slink home
+export const STRAGGLERS = 0.1; // if more of the horde than this is left by then, it makes for the hall instead
+export const RUSH_TIME = 120; // seconds that last rush may take, so a siege always ends
+/** Health of the whole horde, in multiples of CREATURE.hp. It toughens fast at first, and slowly once numbers do the work. */
+export const siegeHealth = (survived: number) =>
+  1 + 0.23 * Math.min(survived, 10) + 0.06 * Math.max(0, Math.min(survived, BREAKOUT) - 10) + 0.02 * Math.max(0, survived - BREAKOUT);
+/** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently once the city breaks out. */
+export const HORDE = { first: 34, young: 1.24, youngUntil: 12, grown: 1.062, old: 1.025 };
 export const siegeBase = (n: number) =>
-  Math.round(26 * Math.pow(1.15, Math.min(n, BREAKOUT) - 1) * Math.pow(1.045, Math.max(0, n - BREAKOUT)) * (n % BIG_EVERY === 0 ? BIG_SIZE : 1));
+  Math.round(HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
+    * Math.pow(HORDE.grown, Math.max(0, Math.min(n, BREAKOUT) - HORDE.youngUntil))
+    * Math.pow(HORDE.old, Math.max(0, n - BREAKOUT)) * (n % BIG_EVERY === 0 ? BIG_SIZE : 1));
 
 export interface SectorDef { name: string; trait: string; perk: 'none' | 'wind' | 'ore' | 'farm' }
 export const SECTOR_DEFS: SectorDef[] = [
@@ -206,3 +222,33 @@ export const sectorCentre = (s: number): [number, number] => [
 export const sectorsTouch = (a: number, b: number) =>
   Math.abs((a % SECTORS) - (b % SECTORS)) +
     Math.abs(Math.floor(a / SECTORS) - Math.floor(b / SECTORS)) === 1;
+
+// ---- Orders and money.
+/** Focus fire: all towers in reach fire faster at one spot for a few seconds. */
+export const FOCUS = { radius: 2.5, time: 6, wait: 18, haste: 1.75, weight: 4 };
+export const DEBT_FLOOR = -3000;
+export const DEBT_HASTE = 0.7; // how fast unpaid crews fire
+/** Emergency money after a siege for a town that is broke and losing more. */
+export const RELIEF = { below: 500, base: 1500, perSiege: 100, every: 3 };
+/** Paid for a siege with nothing lost, and the bonus for calling it with this share of the wait still to go. */
+export const CLEAN_PAY = { perSiege: 400, most: 5000, early: 0.25, earlyShare: 0.4 };
+/** Share of what a tower's upgrades cost that rebuilding it at the same level costs. */
+export const REBUILD_UPGRADES = 0.5;
+export const RATION_LOSS = 0.12;
+/** Trips that cannot be made at all count as this many times slower than an empty road. */
+export const CUT_OFF_DELAY = 4;
+export const UNDO_STEPS = 10;
+
+// ---- Named sieges.
+export type OmenId = 'stampede' | 'iron' | 'beasts' | 'prongs';
+export interface Omen { id: OmenId; name: string; text: string; size: number }
+export const OMENS: Omen[] = [
+  { id: 'stampede', name: 'Stampede', text: 'Most of it will be runners, too fast for mortars. Guns and arcs stop them.', size: 0.8 },
+  { id: 'iron', name: 'Iron tide', text: 'Most of it will be shellbacks, which shrug off guns. Bring arcs and mortars.', size: 0.8 },
+  { id: 'beasts', name: 'Siege beasts', text: 'A smaller horde with four times the breakers. Focus fire brings them down.', size: 0.6 },
+  { id: 'prongs', name: 'Two-pronged', text: 'Half of it will come from another edge of the map. Check both pink trails.', size: 0.85 },
+];
+export const OMEN_FROM = 6; // then two in every five sieges: 6, 8, 11, 13, 16, 18...
+export const STAMPEDE = 0.7; // share of runners
+export const IRON = 0.6; // share of shellbacks
+export const BEASTS = 4; // times the usual breakers
