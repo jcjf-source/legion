@@ -1,0 +1,26 @@
+// 24x24 line icons, drawn to match the game's plain shapes.
+const P: Record<string, string> = {
+  road: 'M8 3 5 21M16 3l3 18M12 4v3M12 10.5v3M12 17v3',
+  zones: 'M3 11l5-4.5L13 11v9H3zM16 20V4h5v16zM18.5 8v0M18.5 12v0M18.5 16v0',
+  power: 'M13 2 5 13.5h6L10 22l9-12h-6.5z',
+  defence: 'M4 21V8h3v2.5h3V8h4v2.5h3V8h3v13zM10 21v-4a2 2 0 0 1 4 0v4',
+  clear: 'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14M10 11v6M14 11v6',
+  undo: 'M8 5 3.5 9.5 8 14M4 9.5h10a5.5 5.5 0 0 1 0 11H9',
+  home: 'M4 11l8-7 8 7v9H4zM10 20v-5h4v5',
+  shop: 'M4 10v10h16V10M3 10l2-6h14l2 6zM9 20v-6h6v6',
+  work: 'M3 20V10l6 4v-4l6 4V5h4v15z',
+  turbine: 'M12 11v10M12 9V2M12 9l6.5 3.8M12 9l-6.5 3.8M9 21h6',
+  coal: 'M3 21V11h8v10M14 21l1.5-14h3L20 21zM5 14v0M8 14v0M16 4c1-2 3 0 4-2',
+  wall: 'M3 20V7h4v3h3V7h4v3h3V7h4v13zM3 14h18M9 14v6M15 14v6',
+  gun: 'M7 21l1-9h8l1 9zM6 12h12M9 12V8h6v4M12 8V2',
+  arc: 'M12 21v-9M8 21h8M8.5 15h7M12 12l-4-4M12 12l4-5M12 12V4M5 6l2 1M19 4l-2 2',
+  mortar: 'M4 20h16M7 20a5 5 0 0 1 10 0M11 15 16 5l3.5 2L15 16',
+  street: 'M4 21V9l8-6 8 6v12zM9 21v-6h6v6',
+  district: 'M3 21V12h5v9M10 21V4h5v17M17 21v-7h4v7',
+  sector: 'M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16',
+  layers: 'M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5',
+  menu: 'M4 7h16M4 12h16M4 17h16',
+  pause: 'M8 5v14M16 5v14',
+  close: 'M5 5l14 14M19 5 5 19',
+};
+export const icon = (n: string) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n] ?? ''}"/></svg>`;

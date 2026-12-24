@@ -1,0 +1,1099 @@
+import {
+  BRIDGE_COST, CREATURE, DAY, DT, FIRST_SIEGE_DAYS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE,
+  MAX_CREATURES, N, Owner, PATH, PEOPLE, ROAD_COST, SECTORS, SECTOR_DEFS, SHOP_JOBS, SIEGE_GAP_DAYS,
+  SIEGE_TIMEOUT, T, TAX, TILES, WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside,
+  sectorAt, sectorCentre, sectorsTouch, siegeBase,
+} from './config';
+import { DX, DZ, FlowField, UNREACHED } from './flow';
+import { Rng, hash01 } from './rng';
+import { makeTerrain } from './terrain';
+
+export interface Struct {
+  id: number;
+  kind: Kind;
+  x: number; // north-west tile
+  z: number;
+  size: number;
+  hp: number;
+  max: number;
+  level: number;
+  net: number; // road network it is wired to, -1 if none
+  power: number; // 0..1
+  cool: number;
+  aim: number;
+}
+
+export type SimEvent =
+  | { k: 'shot'; x: number; z: number; tx: number; tz: number }
+  | { k: 'arc'; pts: number[] }
+  | { k: 'shell'; x: number; z: number; tx: number; tz: number; time: number }
+  | { k: 'boom'; x: number; z: number }
+  | { k: 'die'; x: number; z: number; climber: boolean }
+  | { k: 'lost'; kind: Kind; x: number; z: number; size: number }
+  | { k: 'msg'; text: string; tone: 'info' | 'good' | 'bad' };
+
+export interface SiegeReport {
+  n: number;
+  killed: number;
+  sent: number;
+  lost: number;
+  lostPeople: number;
+  climbBefore: number;
+  climbAfter: number;
+  wallShare: number;
+}
+
+export type Tool =
+  | 'road' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
+  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar';
+
+export interface Plan {
+  tool: Tool;
+  tiles: { x: number; z: number; ok: boolean }[];
+  cost: number;
+  why: string; // reason nothing (or not everything) can be placed
+}
+
+interface Lost { kind: Kind; x: number; z: number }
+
+interface UndoStep { structs: number[]; roads: number[]; zones: [number, number][]; walls: number[]; cost: number }
+
+export interface SaveData {
+  v: 1;
+  seed: number;
+  rng: number;
+  time: number;
+  money: number;
+  roads: number[];
+  zones: [number, number][];
+  structs: [Kind, number, number, number, number][];
+  owners: number[];
+  hive: Hive;
+  siege: number;
+  nextSiege: number;
+  lost: Lost[];
+}
+
+interface Hive {
+  /** Share of the next horde that can climb walls. */
+  climb: number;
+  /** What the hive has seen so far, shown to the player. */
+  note: string;
+}
+
+const isBarrier = (k: Kind) => k === 'wall' || k === 'gate';
+
+export class Sim {
+  readonly seed: number;
+  rng: Rng;
+  terrain: Uint8Array;
+  road = new Uint8Array(TILES);
+  zone = new Uint8Array(TILES);
+  /** Structure id + 1 per tile, 0 when empty. */
+  at = new Int32Array(TILES);
+  net = new Int32Array(TILES).fill(-1);
+  waste = new Float32Array(TILES);
+  structs: (Struct | null)[] = [];
+  owners = new Uint8Array(SECTORS * SECTORS);
+
+  time = 0;
+  money = 5000;
+  over = false;
+
+  people = 0;
+  jobs = 0;
+  shopJobs = 0;
+  supply = 0;
+  demandPower = 0;
+  income = 0;
+  want = { home: 0, shop: 0, work: 0 };
+  wasteTotal = 0;
+
+  hive: Hive = { climb: 0, note: 'It has not tested you yet.' };
+  siege = 0; // sieges survived so far
+  nextSiege = FIRST_SIEGE_DAYS * DAY;
+  attacking = false;
+  attackStart = 0;
+  private spawnLeft = 0;
+  private spawnWait = 0;
+  private scouted = false;
+  private tally = { sent: 0, killed: 0, lost: 0, people: 0, walled: 0 };
+  report: SiegeReport | null = null;
+  lost: Lost[] = [];
+
+  // Creatures, packed so index 0..count-1 are alive
+  count = 0;
+  cx = new Float32Array(MAX_CREATURES);
+  cz = new Float32Array(MAX_CREATURES);
+  px = new Float32Array(MAX_CREATURES); // position last tick, for smooth drawing
+  pz = new Float32Array(MAX_CREATURES);
+  vx = new Float32Array(MAX_CREATURES);
+  vz = new Float32Array(MAX_CREATURES);
+  chp = new Float32Array(MAX_CREATURES);
+  cid = new Int32Array(MAX_CREATURES);
+  climbs = new Uint8Array(MAX_CREATURES);
+  onWall = new Uint8Array(MAX_CREATURES);
+  walled = new Uint8Array(MAX_CREATURES); // has been stopped by a wall
+  private nextCid = 1;
+  private head = new Int32Array(TILES).fill(-1);
+  private link = new Int32Array(MAX_CREATURES);
+  crowd = new Uint16Array(TILES);
+  private shells: { x: number; z: number; t: number }[] = [];
+
+  ground = new FlowField();
+  climbing = new FlowField();
+  private flowDirty = true;
+  private flowAge = 0;
+  private wiringDirty = true;
+  private slow = 0;
+
+  events: SimEvent[] = [];
+  /** Bumped whenever something the renderer draws as static has changed. */
+  version = 1;
+  private undoStep: UndoStep | null = null;
+
+  constructor(seed: number, fresh = true) {
+    this.seed = seed;
+    this.rng = new Rng(seed);
+    this.terrain = makeTerrain(seed);
+    this.owners[HOME_SECTOR] = Owner.City;
+    this.owners[HIVE_SECTOR] = Owner.Hive;
+    if (fresh) this.foundTown();
+    this.refresh();
+  }
+
+  private foundTown() {
+    const [cx, cz] = sectorCentre(HOME_SECTOR);
+    this.addStruct('hall', cx - 1, cz - 1);
+    const lay = (x: number, z: number) => {
+      const i = idx(x, z);
+      if (this.terrain[i] === T.Mountain) this.terrain[i] = T.Grass;
+      this.road[i] = 1;
+    };
+    for (let x = cx - 12; x <= cx + 12; x++) lay(x, cz + 2);
+    for (let z = cz - 9; z <= cz + 10; z++) lay(cx + 2, z);
+    for (let x = cx - 10; x <= cx + 2; x++) lay(x, cz - 5);
+    for (let z = cz - 5; z <= cz + 2; z++) lay(cx - 7, z);
+    const zone = (x0: number, z0: number, x1: number, z1: number, k: Z) => {
+      for (let z = z0; z <= z1; z++)
+        for (let x = x0; x <= x1; x++) {
+          const i = idx(x, z);
+          if (!this.road[i] && !this.at[i] && this.terrain[i] <= T.Forest) this.zone[i] = k;
+        }
+    };
+    zone(cx - 10, cz - 7, cx - 1, cz - 4, Z.Home);
+    zone(cx - 9, cz - 3, cx - 5, cz + 1, Z.Home);
+    zone(cx - 4, cz + 3, cx + 1, cz + 4, Z.Shop);
+    zone(cx + 5, cz + 3, cx + 9, cz + 4, Z.Work);
+    for (let i = 0; i < TILES; i++) {
+      if (this.zone[i] && this.rng.next() < 0.5) this.growAt(i);
+    }
+    this.addStruct('gun', cx + 11, cz + 1);
+  }
+
+  // ---------------------------------------------------------------- building
+
+  private addStruct(kind: Kind, x: number, z: number, level = 1): Struct {
+    const def = KINDS[kind];
+    const id = this.structs.length;
+    const max = def.hp * (isZoned(kind) ? 1 + (level - 1) * 0.8 : 1);
+    const s: Struct = {
+      id, kind, x, z, size: def.size, hp: max, max, level, net: -1, power: 0, cool: 0, aim: hash01(id) * 6.28,
+    };
+    this.structs.push(s);
+    for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(x + dx, z + dz)] = id + 1;
+    this.touch();
+    return s;
+  }
+
+  private removeStruct(s: Struct) {
+    for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(s.x + dx, s.z + dz)] = 0;
+    this.structs[s.id] = null;
+    this.touch();
+  }
+
+  private touch() {
+    this.version++;
+    this.flowDirty = true;
+    this.wiringDirty = true;
+  }
+
+  structAt(x: number, z: number): Struct | null {
+    if (!inside(x, z)) return null;
+    const v = this.at[idx(x, z)];
+    return v ? this.structs[v - 1] : null;
+  }
+
+  /** Nearest road tile within reach of a footprint, or -1. */
+  roadNear(x: number, z: number, size = 1, reach = ZONE_REACH): number {
+    let best = -1, bestD = 99;
+    for (let zz = z - reach; zz < z + size + reach; zz++)
+      for (let xx = x - reach; xx < x + size + reach; xx++) {
+        if (!inside(xx, zz) || !this.road[idx(xx, zz)]) continue;
+        const dx = Math.max(x - xx, xx - (x + size - 1), 0), dz = Math.max(z - zz, zz - (z + size - 1), 0);
+        if (dx + dz < bestD) { bestD = dx + dz; best = idx(xx, zz); }
+      }
+    return best;
+  }
+
+  /** Works out what a drag from one tile to another would do, without doing it. */
+  plan(tool: Tool, x0: number, z0: number, x1: number, z1: number): Plan {
+    const p: Plan = { tool, tiles: [], cost: 0, why: '' };
+    const add = (x: number, z: number, problem: string, cost: number) => {
+      p.tiles.push({ x, z, ok: !problem });
+      if (problem) p.why ||= problem;
+      else p.cost += cost;
+    };
+
+    if (tool === 'road' || tool === 'wall') {
+      // An L: along the longer side first, so it follows the finger.
+      const line: [number, number][] = [];
+      const sx = Math.sign(x1 - x0), sz = Math.sign(z1 - z0);
+      if (Math.abs(x1 - x0) >= Math.abs(z1 - z0)) {
+        for (let x = x0; x !== x1; x += sx) line.push([x, z0]);
+        for (let z = z0; z !== z1; z += sz) line.push([x1, z]);
+      } else {
+        for (let z = z0; z !== z1; z += sz) line.push([x0, z]);
+        for (let x = x0; x !== x1; x += sx) line.push([x, z1]);
+      }
+      line.push([x1, z1]);
+      for (const [x, z] of line) {
+        if (!inside(x, z)) continue;
+        const i = idx(x, z), t = this.terrain[i], s = this.structAt(x, z);
+        const bad = this.groundProblem(x, z);
+        if (tool === 'road') {
+          if (this.road[i]) add(x, z, '', 0);
+          else if (bad) add(x, z, bad, 0);
+          else if (s && s.kind !== 'wall') add(x, z, 'A building is in the way', 0);
+          else add(x, z, '', t === T.Water || t === T.Ford ? BRIDGE_COST : ROAD_COST);
+        } else {
+          if (s && isBarrier(s.kind)) add(x, z, '', 0);
+          else if (bad) add(x, z, bad, 0);
+          else if (t === T.Water) add(x, z, 'Walls cannot stand in deep water', 0);
+          else if (s) add(x, z, 'A building is in the way', 0);
+          else add(x, z, '', this.road[i] ? KINDS.gate.cost : KINDS.wall.cost);
+        }
+      }
+      return p;
+    }
+
+    if (tool === 'zoneHome' || tool === 'zoneShop' || tool === 'zoneWork' || tool === 'clear') {
+      const want = tool === 'zoneHome' ? Z.Home : tool === 'zoneShop' ? Z.Shop : Z.Work;
+      for (let z = Math.min(z0, z1); z <= Math.max(z0, z1); z++)
+        for (let x = Math.min(x0, x1); x <= Math.max(x0, x1); x++) {
+          if (!inside(x, z)) continue;
+          const i = idx(x, z), s = this.structAt(x, z);
+          if (tool === 'clear') {
+            if (s?.kind === 'hall' || s?.kind === 'outpost') add(x, z, `The ${KINDS[s.kind].name.toLowerCase()} has to stay`, 0);
+            else if (s || this.road[i] || this.zone[i]) add(x, z, '', 0);
+            continue;
+          }
+          if (this.road[i] || (s && !isZoned(s.kind)) || this.terrain[i] === T.Water || this.terrain[i] === T.Ford) continue;
+          const bad = this.groundProblem(x, z);
+          if (bad) add(x, z, bad, 0);
+          else if (this.roadNear(x, z) < 0) add(x, z, 'Zones must be within 2 tiles of a road', 0);
+          else if (this.zone[i] !== want) add(x, z, '', ZONE_COST);
+        }
+      if (!p.tiles.length) p.why = tool === 'clear' ? 'Nothing to clear here' : 'Nothing to zone here';
+      return p;
+    }
+
+    // Single buildings follow the end of the drag.
+    const def = KINDS[tool];
+    const ox = x1 - Math.floor((def.size - 1) / 2), oz = z1 - Math.floor((def.size - 1) / 2);
+    let problem = '';
+    for (let dz = 0; dz < def.size; dz++)
+      for (let dx = 0; dx < def.size; dx++) {
+        const x = ox + dx, z = oz + dz;
+        if (!inside(x, z)) { problem ||= 'Off the edge of the map'; continue; }
+        const i = idx(x, z), s = this.structAt(x, z);
+        problem ||= this.groundProblem(x, z);
+        if (this.terrain[i] === T.Water || this.terrain[i] === T.Ford) problem ||= 'Needs dry land';
+        if (this.road[i]) problem ||= 'A road is in the way';
+        if (s && !isZoned(s.kind)) problem ||= 'A building is in the way';
+      }
+    if (this.roadNear(ox, oz, def.size) < 0) problem ||= 'Must be within 2 tiles of a road, which carries the power';
+    for (let dz = 0; dz < def.size; dz++)
+      for (let dx = 0; dx < def.size; dx++) if (inside(ox + dx, oz + dz)) add(ox + dx, oz + dz, problem, 0);
+    if (!problem) p.cost = def.cost;
+    return p;
+  }
+
+  private groundProblem(x: number, z: number): string {
+    if (this.terrain[idx(x, z)] === T.Mountain) return 'Too steep to build on';
+    const s = sectorAt(x, z);
+    if (this.owners[s] !== Owner.City) return `Claim ${SECTOR_DEFS[s].name} before building there`;
+    return '';
+  }
+
+  /** Carries out a plan. Returns a reason if nothing was built. */
+  apply(p: Plan): string {
+    const good = p.tiles.filter((t) => t.ok);
+    if (!good.length) return p.why || 'Nothing to build';
+    if (p.cost > this.money) return `That costs $${p.cost}, and you have $${Math.floor(this.money)}`;
+    const u: UndoStep = { structs: [], roads: [], zones: [], walls: [], cost: p.cost };
+    const setZone = (i: number, k: number) => {
+      if (this.zone[i] !== k) { u.zones.push([i, this.zone[i]]); this.zone[i] = k; }
+    };
+    const razeZoned = (x: number, z: number) => {
+      const s = this.structAt(x, z);
+      if (s && isZoned(s.kind)) this.removeStruct(s);
+    };
+
+    switch (p.tool) {
+      case 'road':
+        for (const { x, z } of good) {
+          const i = idx(x, z);
+          if (this.road[i]) continue;
+          setZone(i, 0);
+          const s = this.structAt(x, z);
+          this.road[i] = 1;
+          u.roads.push(i);
+          if (s) {
+            this.removeStruct(s);
+            this.addStruct('gate', x, z);
+            u.walls.push(i);
+          }
+        }
+        break;
+      case 'wall':
+        for (const { x, z } of good) {
+          const i = idx(x, z);
+          if (this.at[i]) continue;
+          setZone(i, 0);
+          u.structs.push(this.addStruct(this.road[i] ? 'gate' : 'wall', x, z).id);
+        }
+        break;
+      case 'zoneHome': case 'zoneShop': case 'zoneWork': {
+        const k = p.tool === 'zoneHome' ? Z.Home : p.tool === 'zoneShop' ? Z.Shop : Z.Work;
+        for (const { x, z } of good) { razeZoned(x, z); setZone(idx(x, z), k); }
+        break;
+      }
+      case 'clear':
+        for (const { x, z } of good) {
+          const i = idx(x, z), s = this.structAt(x, z);
+          if (s) {
+            this.money += Math.round(KINDS[s.kind].cost * 0.5 * (s.hp / s.max));
+            this.removeStruct(s);
+            // Clearing a building keeps its road and zone; clear again to remove those.
+            if (!isZoned(s.kind)) continue;
+          }
+          this.zone[i] = 0;
+          this.road[i] = 0;
+        }
+        this.undoStep = null;
+        this.touch();
+        this.refresh();
+        return '';
+      default: {
+        for (const { x, z } of good) { razeZoned(x, z); setZone(idx(x, z), 0); }
+        u.structs.push(this.addStruct(p.tool, good[0].x, good[0].z).id);
+      }
+    }
+    this.money -= p.cost;
+    this.undoStep = u;
+    this.touch();
+    this.refresh();
+    return '';
+  }
+
+  get canUndo() { return this.undoStep !== null; }
+
+  /** Takes back the last thing built, at full price. Anything damaged or destroyed since is not refunded. */
+  undo() {
+    const u = this.undoStep;
+    if (!u) return;
+    this.undoStep = null;
+    let refund = u.cost;
+    for (const id of u.structs) {
+      const s = this.structs[id];
+      if (!s || s.hp < s.max) refund -= s ? KINDS[s.kind].cost * (1 - s.hp / s.max) : 0;
+      if (s) this.removeStruct(s);
+      else refund = 0;
+    }
+    for (const i of u.walls) {
+      const s = this.structAt(i % N, (i / N) | 0);
+      if (s?.kind === 'gate') { this.removeStruct(s); this.addStruct('wall', i % N, (i / N) | 0); }
+    }
+    for (const i of u.roads) this.road[i] = 0;
+    for (const [i, k] of u.zones) {
+      const s = this.structAt(i % N, (i / N) | 0);
+      if (s && isZoned(s.kind)) this.removeStruct(s);
+      this.zone[i] = k;
+    }
+    this.money += Math.max(0, Math.round(refund));
+    this.touch();
+    this.refresh();
+  }
+
+  claimCost(s: number) {
+    return KINDS.outpost.cost * (this.owners[s] === Owner.Hive ? 2 : 1);
+  }
+
+  claimProblem(s: number): string {
+    if (this.owners[s] === Owner.City) return 'Already yours';
+    if (s === HIVE_SECTOR) return 'The hive is too strong here for now';
+    let next = false;
+    for (let o = 0; o < this.owners.length; o++) if (this.owners[o] === Owner.City && sectorsTouch(o, s)) next = true;
+    if (!next) return 'Claim a neighbouring sector first';
+    if (this.attacking) return 'Settlers will not leave during an attack';
+    if (this.money < this.claimCost(s)) return `Needs $${this.claimCost(s)}`;
+    return '';
+  }
+
+  claim(s: number): string {
+    const problem = this.claimProblem(s);
+    if (problem) return problem;
+    this.money -= this.claimCost(s);
+    const burned = this.owners[s] === Owner.Hive;
+    this.owners[s] = Owner.City;
+    const [x, z] = sectorCentre(s);
+    // Roads or walls from an earlier outpost may still be standing on the site.
+    for (let dz = -1; dz <= 0; dz++) for (let dx = -1; dx <= 0; dx++) {
+      const old = this.structAt(x + dx, z + dz);
+      if (old) this.removeStruct(old);
+      this.road[idx(x + dx, z + dz)] = 0;
+      this.zone[idx(x + dx, z + dz)] = 0;
+    }
+    this.addStruct('outpost', x - 1, z - 1);
+    this.undoStep = null;
+    this.refresh();
+    this.say(burned ? `The blight in ${SECTOR_DEFS[s].name} has been burned out.` : `${SECTOR_DEFS[s].name} is yours. Run a road to it.`, 'good');
+    return '';
+  }
+
+  get rebuildCost() {
+    return this.lost.reduce((n, l) => n + KINDS[l.kind].cost, 0);
+  }
+
+  /** Puts back defences and power lost in earlier attacks, as far as the money goes. */
+  rebuild(): number {
+    let done = 0;
+    const left: Lost[] = [];
+    for (const l of this.lost) {
+      const def = KINDS[l.kind];
+      let free = true;
+      for (let dz = 0; dz < def.size; dz++)
+        for (let dx = 0; dx < def.size; dx++) {
+          const s = this.structAt(l.x + dx, l.z + dz);
+          if ((s && !isZoned(s.kind)) || (this.road[idx(l.x + dx, l.z + dz)] && l.kind !== 'gate')) free = false;
+        }
+      if (!free || this.groundProblem(l.x, l.z)) continue;
+      if (this.money < def.cost) { left.push(l); continue; }
+      for (let dz = 0; dz < def.size; dz++)
+        for (let dx = 0; dx < def.size; dx++) {
+          const s = this.structAt(l.x + dx, l.z + dz);
+          if (s) this.removeStruct(s);
+          this.zone[idx(l.x + dx, l.z + dz)] = 0;
+        }
+      this.money -= def.cost;
+      this.addStruct(l.kind === 'gate' && !this.road[idx(l.x, l.z)] ? 'wall' : l.kind, l.x, l.z);
+      done++;
+    }
+    this.lost = left;
+    this.undoStep = null;
+    this.refresh();
+    return done;
+  }
+
+  // ---------------------------------------------------------------- city
+
+  private refresh() {
+    this.wire();
+    this.census();
+    this.rebuildFlow();
+  }
+
+  /** Power runs along roads: each connected stretch of road is one grid. Towers are served first. */
+  private wire() {
+    this.wiringDirty = false;
+    this.net.fill(-1);
+    const stack: number[] = [];
+    let nets = 0;
+    for (let i = 0; i < TILES; i++) {
+      if (!this.road[i] || this.net[i] >= 0) continue;
+      stack.push(i);
+      this.net[i] = nets;
+      while (stack.length) {
+        const c = stack.pop()!;
+        const x = c % N, z = (c / N) | 0;
+        for (let k = 0; k < 4; k++) {
+          const nx = x + DX[k], nz = z + DZ[k];
+          if (!inside(nx, nz)) continue;
+          const j = idx(nx, nz);
+          if (this.road[j] && this.net[j] < 0) { this.net[j] = nets; stack.push(j); }
+        }
+      }
+      nets++;
+    }
+    const supply = new Float32Array(nets), towers = new Float32Array(nets), zones = new Float32Array(nets);
+    this.supply = 0;
+    this.demandPower = 0;
+    for (const s of this.structs) {
+      if (!s || isBarrier(s.kind)) continue;
+      const r = this.roadNear(s.x, s.z, s.size);
+      s.net = r < 0 ? -1 : this.net[r];
+      const make = this.output(s), use = this.usage(s);
+      this.supply += make;
+      this.demandPower += use;
+      if (s.net < 0) continue;
+      supply[s.net] += make;
+      if (KINDS[s.kind].power) towers[s.net] += use;
+      else zones[s.net] += use;
+    }
+    for (const s of this.structs) {
+      if (!s) continue;
+      const before = s.power;
+      if (s.net < 0) s.power = this.output(s) > 0 ? 1 : 0;
+      else if (KINDS[s.kind].power) s.power = supply[s.net] <= 0 ? 0 : Math.min(1, supply[s.net] / Math.max(0.01, towers[s.net]));
+      else if (isZoned(s.kind)) {
+        const spare = Math.max(0, supply[s.net] - towers[s.net]);
+        const share = spare / Math.max(0.01, zones[s.net]);
+        s.power = share >= 1 || hash01(s.id) < share ? 1 : 0;
+      } else s.power = 1;
+      if (before > 0 !== s.power > 0) this.version++;
+    }
+  }
+
+  output(s: Struct): number {
+    const base = KINDS[s.kind].supply ?? 0;
+    return s.kind === 'turbine' && SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'wind' ? base * 2 : base;
+  }
+
+  usage(s: Struct): number {
+    return isZoned(s.kind) ? ZONE_POWER[s.level] : KINDS[s.kind].power ?? 0;
+  }
+
+  residents(s: Struct): number {
+    return Math.round(PEOPLE[s.level] * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'farm' ? 1.25 : 1));
+  }
+
+  private census() {
+    let people = 0, shop = 0, work = 0, ore = 0, upkeep = 0, waste = 0, homesLit = 0;
+    this.waste.fill(0);
+    for (const s of this.structs) {
+      if (!s) continue;
+      upkeep += KINDS[s.kind].upkeep;
+      const lit = s.power > 0;
+      if (s.kind === 'home') { const n = this.residents(s); people += n; if (lit) homesLit += n; }
+      else if (s.kind === 'shop') shop += lit ? SHOP_JOBS[s.level] : 0;
+      else if (s.kind === 'work') {
+        const n = lit ? WORK_JOBS[s.level] : 0;
+        work += n;
+        if (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'ore') ore += n;
+      }
+      const w = (KINDS[s.kind].waste ?? 0) * (s.kind === 'work' ? s.level : 1);
+      if (w > 0) {
+        waste += w;
+        const r = s.kind === 'coal' ? 9 : 4, cx = s.x + s.size / 2, cz = s.z + s.size / 2;
+        for (let z = Math.floor(cz - r); z <= cz + r; z++)
+          for (let x = Math.floor(cx - r); x <= cx + r; x++) {
+            if (!inside(x, z)) continue;
+            const d = Math.hypot(x + 0.5 - cx, z + 0.5 - cz);
+            if (d < r) this.waste[idx(x, z)] += (s.kind === 'coal' ? 1.2 : 0.22 * s.level) * (1 - d / r);
+          }
+      }
+    }
+    let roads = 0;
+    for (let i = 0; i < TILES; i++) roads += this.road[i];
+    const jobs = shop + work;
+    const staffed = jobs ? Math.min(1, people / jobs) : 0;
+    this.people = people;
+    this.jobs = jobs;
+    this.shopJobs = shop;
+    this.wasteTotal = waste + people * 0.02;
+    this.income = homesLit * TAX.home + (shop * TAX.shop + (work + ore * 0.5) * TAX.work) * staffed - upkeep - roads * 0.15;
+    // New arrivals come even without jobs at first, so a small town can always restart.
+    this.want.home = jobs * 1.05 + 40 - people;
+    this.want.shop = people * 0.4 + 6 - shop;
+    this.want.work = people * 0.65 + 6 - work;
+  }
+
+  private growAt(i: number) {
+    const kind: Kind = this.zone[i] === Z.Home ? 'home' : this.zone[i] === Z.Shop ? 'shop' : 'work';
+    this.addStruct(kind, i % N, (i / N) | 0);
+  }
+
+  private grow() {
+    if (this.supply - this.demandPower < -2) return;
+    const empty: number[][] = [[], [], [], []];
+    for (let i = 0; i < TILES; i++) {
+      if (this.zone[i] && !this.at[i] && this.roadNear(i % N, (i / N) | 0) >= 0) empty[this.zone[i]].push(i);
+    }
+    const kinds: [Z, Kind, number][] = [
+      [Z.Home, 'home', this.want.home], [Z.Shop, 'shop', this.want.shop], [Z.Work, 'work', this.want.work],
+    ];
+    for (const [z, kind, want] of kinds) {
+      if (want <= 0) continue;
+      const tries = this.rng.next() < 0.55 ? 1 + Math.min(2, Math.floor(this.people / 1200)) : 0;
+      for (let n = 0; n < tries; n++) {
+        if (empty[z].length) {
+          const k = this.rng.int(empty[z].length);
+          this.growAt(empty[z][k]);
+          empty[z].splice(k, 1);
+          continue;
+        }
+        // No free land: build upwards instead.
+        const s = this.structs[this.rng.int(this.structs.length)];
+        if (s && s.kind === kind) this.upgrade(s);
+      }
+    }
+    for (let n = 0; n < 2; n++) {
+      const s = this.structs[this.rng.int(this.structs.length)];
+      if (s && isZoned(s.kind)) {
+        const want = s.kind === 'home' ? this.want.home : s.kind === 'shop' ? this.want.shop : this.want.work;
+        if (want > 0) this.upgrade(s);
+      }
+    }
+  }
+
+  private upgrade(s: Struct) {
+    if (this.growthBlock(s)) return;
+    const frac = s.hp / s.max;
+    s.level++;
+    s.max = KINDS[s.kind].hp * (1 + (s.level - 1) * 0.8);
+    s.hp = s.max * frac;
+    this.touch();
+  }
+
+  /** Why a zoned building is not growing, or '' when it can. */
+  growthBlock(s: Struct): string {
+    if (s.level >= 3) return 'Fully grown';
+    if (s.power <= 0) return 'No power';
+    if (s.kind === 'home' && this.waste[idx(s.x, s.z)] > 0.35) return 'Too much pollution nearby';
+    if (this.people < LEVEL_PEOPLE[s.level]) return `Grows once the city reaches ${LEVEL_PEOPLE[s.level]} people`;
+    if (s.hp < s.max * 0.9) return 'Damaged';
+    return '';
+  }
+
+  // ---------------------------------------------------------------- hive
+
+  /** How many creatures the next siege will bring, given how much waste the city makes. */
+  get nextSize() {
+    return Math.min(MAX_CREATURES - 200, Math.round(siegeBase(this.siege + 1) * (1 + this.wasteTotal / 250)));
+  }
+
+  /** How far through the current siege we are. */
+  get progress() {
+    return { sent: this.tally.sent, left: this.spawnLeft + this.count };
+  }
+
+  peopleIn(sector: number): number {
+    let n = 0;
+    for (const s of this.structs) if (s?.kind === 'home' && sectorAt(s.x, s.z) === sector) n += this.residents(s);
+    return n;
+  }
+
+  nests(): number[] {
+    const out: number[] = [];
+    this.owners.forEach((o, s) => { if (o === Owner.Hive) out.push(s); });
+    return out;
+  }
+
+  /** Expected route from each nest, following the same field the horde uses. */
+  routes(): number[][] {
+    return this.nests().map((s) => {
+      const [x, z] = sectorCentre(s);
+      return this.ground.trace(idx(x, z));
+    });
+  }
+
+  private rebuildFlow() {
+    this.flowDirty = false;
+    this.flowAge = 0;
+    const enter = new Uint16Array(TILES), climb = new Uint16Array(TILES);
+    const solid = new Uint8Array(TILES), climbSolid = new Uint8Array(TILES);
+    const goals = new Map<number, number>();
+    for (let i = 0; i < TILES; i++) {
+      const t = this.terrain[i];
+      let c = this.road[i] ? PATH.road
+        : t === T.Grass ? PATH.grass : t === T.Forest ? PATH.forest : t === T.Ford ? PATH.ford : 0;
+      let cc = c;
+      const v = this.at[i];
+      if (v) {
+        const s = this.structs[v - 1]!;
+        solid[i] = 1;
+        const through = Math.min(1200, Math.round(PATH.wallBase + s.hp * PATH.wallPerHp));
+        c += through;
+        if (isBarrier(s.kind)) cc += PATH.climb;
+        else {
+          cc = c;
+          climbSolid[i] = 1;
+          const lure = KINDS[s.kind].lure;
+          if (lure !== undefined) goals.set(i, lure);
+        }
+      }
+      enter[i] = c;
+      climb[i] = cc;
+    }
+    this.ground.build(enter, solid, goals);
+    this.climbing.build(climb, climbSolid, goals);
+  }
+
+  private spawn(n: number, hpMul = 1) {
+    const nests = this.nests();
+    for (let k = 0; k < n && this.count < MAX_CREATURES; k++) {
+      const [sx, sz] = sectorCentre(nests[this.rng.int(nests.length)]);
+      const a = this.rng.next() * Math.PI * 2, r = Math.sqrt(this.rng.next()) * 5;
+      const i = this.count++;
+      this.cx[i] = this.px[i] = sx + Math.cos(a) * r;
+      this.cz[i] = this.pz[i] = sz + Math.sin(a) * r;
+      this.vx[i] = this.vz[i] = 0;
+      this.climbs[i] = this.rng.next() < this.hive.climb ? 1 : 0;
+      this.chp[i] = CREATURE.hp * hpMul * (1 + this.siege * CREATURE.hpGrowth) * (this.climbs[i] ? CREATURE.climberHp : 1);
+      this.cid[i] = this.nextCid++;
+      this.onWall[i] = this.walled[i] = 0;
+    }
+  }
+
+  /** Starts the next siege now, optionally with a given number of creatures. */
+  callSiege(size?: number) {
+    if (this.attacking || this.over) return;
+    this.attacking = true;
+    this.attackStart = this.time;
+    this.spawnLeft = size ?? this.nextSize;
+    this.spawnWait = 0;
+    // Scouts still on the map count as part of the siege.
+    this.tally = { sent: this.spawnLeft + this.count, killed: 0, lost: 0, people: 0, walled: 0 };
+    this.report = null;
+    this.say(`Siege ${this.siege + 1}: ${this.spawnLeft.toLocaleString('en')} creatures are leaving the hive.`, 'bad');
+  }
+
+  private endSiege() {
+    this.attacking = false;
+    this.siege++;
+    this.nextSiege = this.time + SIEGE_GAP_DAYS * DAY;
+    this.scouted = false;
+    const before = this.hive.climb;
+    const share = this.tally.sent ? this.tally.walled / this.tally.sent : 0;
+    if (share > 0.12) {
+      this.hive.climb = Math.min(0.85, before + 0.1 + share * 0.25);
+      this.hive.note = `Your walls stopped ${Math.round(share * 100)}% of the last horde, so it is growing climbers.`;
+    } else if (before > 0) {
+      this.hive.climb = Math.max(0, before - 0.12);
+      this.hive.note = 'Walls barely slowed it, so it is losing interest in climbing.';
+    } else this.hive.note = 'It walked straight in. It sees no need to change yet.';
+    this.report = {
+      n: this.siege, killed: this.tally.killed, sent: this.tally.sent, lost: this.tally.lost,
+      lostPeople: this.tally.people, climbBefore: before, climbAfter: this.hive.climb, wallShare: share,
+    };
+    if (this.siege % 2 === 0) this.spreadBlight();
+  }
+
+  private spreadBlight() {
+    const open: number[] = [];
+    for (let s = 0; s < this.owners.length; s++)
+      if (this.owners[s] === Owner.None && this.nests().some((h) => sectorsTouch(h, s))) open.push(s);
+    if (!open.length) return;
+    const s = open[this.rng.int(open.length)];
+    this.owners[s] = Owner.Hive;
+    this.version++;
+    this.say(`Blight has taken ${SECTOR_DEFS[s].name}. Attacks can now start there too.`, 'bad');
+  }
+
+  private say(text: string, tone: 'info' | 'good' | 'bad') {
+    this.events.push({ k: 'msg', text, tone });
+  }
+
+  private emit(e: SimEvent) {
+    if (this.events.length < 600) this.events.push(e);
+  }
+
+  // ---------------------------------------------------------------- tick
+
+  /** Advances the game by one fixed step. The camera never affects this, so battles come out the same unwatched. */
+  tick() {
+    if (this.over) return;
+    this.time += DT;
+    this.money += (this.income / DAY) * DT;
+
+    this.slow += DT;
+    if (this.slow >= 1) {
+      this.slow -= 1;
+      if (!this.attacking) {
+        this.grow();
+        this.repair();
+      }
+      this.wire();
+      this.census();
+    } else if (this.wiringDirty) this.wire();
+
+    this.flowAge += DT;
+    // In calm the field only feeds the predicted-route line, so it can lag.
+    if (this.flowDirty && this.flowAge > (this.count || this.attacking ? 0.5 : 3)) this.rebuildFlow();
+
+    if (!this.attacking) {
+      if (!this.scouted && this.nextSiege - this.time < 1.6 * DAY) {
+        this.scouted = true;
+        this.spawn(5);
+        this.say(this.hive.climb > 0.05 ? 'Scouts sighted. Some of them have climbing claws.' : 'Scouts sighted near the hive.', 'info');
+      }
+      if (this.time >= this.nextSiege) this.callSiege();
+    } else {
+      this.spawnWait -= DT;
+      if (this.spawnLeft > 0 && this.spawnWait <= 0) {
+        this.spawnWait = 0.25;
+        const n = Math.min(this.spawnLeft, Math.max(2, Math.ceil(this.tally.sent / 60)));
+        this.spawnLeft -= n;
+        this.spawn(n);
+      }
+      if (this.time - this.attackStart > SIEGE_TIMEOUT) {
+        while (this.count) this.drop(this.count - 1);
+        this.spawnLeft = 0;
+      }
+    }
+
+    if (this.count || this.shells.length) {
+      this.moveCreatures();
+      this.fire();
+    }
+    if (this.attacking && this.spawnLeft <= 0 && this.count === 0) this.endSiege();
+  }
+
+  private repair() {
+    for (const s of this.structs) if (s && s.hp < s.max) s.hp = Math.min(s.max, s.hp + s.max * 0.025);
+  }
+
+  private moveCreatures() {
+    const { cx, cz, px, pz, vx, vz, head, link, crowd } = this;
+    head.fill(-1);
+    crowd.fill(0);
+    for (let i = 0; i < this.count; i++) {
+      const t = idx(cx[i] | 0, cz[i] | 0);
+      link[i] = head[t];
+      head[t] = i;
+      crowd[t]++;
+    }
+    for (let i = 0; i < this.count; i++) {
+      px[i] = cx[i];
+      pz[i] = cz[i];
+      const x = cx[i] | 0, z = cz[i] | 0, t = z * N + x;
+      const climber = this.climbs[i] === 1;
+      const field = climber ? this.climbing : this.ground;
+      let to = field.next[t];
+      if (field.dist[t] === UNREACHED) to = -1;
+
+      // Attack whatever solid thing stands on this tile or the next one.
+      const blockHere = this.blocker(t, climber);
+      const blockNext = to >= 0 ? this.blocker(to, climber) : null;
+      const target = blockHere ?? blockNext;
+      const here = this.at[t] ? this.structs[this.at[t] - 1] : null;
+      this.onWall[i] = climber && here && isBarrier(here.kind) ? 1 : 0;
+      if (climber && to >= 0 && this.at[to] && !this.walled[i] && isBarrier(this.structs[this.at[to] - 1]!.kind)) {
+        this.walled[i] = 1;
+        this.tally.walled++;
+      }
+
+      let gx = 0, gz = 0;
+      if (to >= 0) {
+        const lane = hash01(this.cid[i]);
+        gx = (to % N) + 0.5 + (lane - 0.5) * 0.8 - cx[i];
+        gz = ((to / N) | 0) + 0.5 + (hash01(this.cid[i] + 7777) - 0.5) * 0.8 - cz[i];
+        const l = Math.hypot(gx, gz) || 1;
+        gx /= l;
+        gz /= l;
+      }
+      let speed = CREATURE.speed * (0.85 + 0.3 * hash01(this.cid[i] + 31));
+      if (!this.road[t]) speed *= this.terrain[t] === T.Grass ? 0.7 : 0.5;
+      if (this.onWall[i]) speed *= CREATURE.climbSpeed;
+
+      if (target) {
+        const dx = target.x + target.size / 2 - cx[i], dz = target.z + target.size / 2 - cz[i];
+        const reach = target.size / 2 + 0.75;
+        if (Math.max(Math.abs(dx), Math.abs(dz)) < reach) {
+          speed *= 0.15;
+          this.hurt(target, CREATURE.dps * DT);
+          if (isBarrier(target.kind) && !this.walled[i]) { this.walled[i] = 1; this.tally.walled++; }
+        }
+      }
+
+      // Spill away from crowded tiles, which spreads a horde out sideways like a liquid.
+      let sx = 0, sz = 0;
+      const c = crowd[t];
+      if (c > 2) {
+        if (x > 0) sx += c - crowd[t - 1];
+        if (x < N - 1) sx -= c - crowd[t + 1];
+        if (z > 0) sz += c - crowd[t - N];
+        if (z < N - 1) sz -= c - crowd[t + N];
+        const l = Math.hypot(sx, sz);
+        const k = l > 0 ? (Math.min(1.1, c * 0.08)) / l : 0;
+        // The neighbour differences point towards the emptier side once negated.
+        sx *= -k;
+        sz *= -k;
+      }
+      vx[i] += ((gx + sx) * speed - vx[i]) * 0.25;
+      vz[i] += ((gz + sz) * speed - vz[i]) * 0.25;
+      const nx = cx[i] + vx[i] * DT, nz = cz[i] + vz[i] * DT;
+      if (this.canStand(nx, cz[i], t, climber)) cx[i] = nx;
+      else vx[i] = 0;
+      if (this.canStand(cx[i], nz, t, climber)) cz[i] = nz;
+      else vz[i] = 0;
+    }
+  }
+
+  private blocker(t: number, climber: boolean): Struct | null {
+    const v = this.at[t];
+    if (!v) return null;
+    const s = this.structs[v - 1]!;
+    return climber && isBarrier(s.kind) ? null : s;
+  }
+
+  private canStand(x: number, z: number, from: number, climber: boolean): boolean {
+    if (x < 0.05 || z < 0.05 || x > N - 0.05 || z > N - 0.05) return false;
+    const t = idx(x | 0, z | 0);
+    if (t === from) return true;
+    const k = this.terrain[t];
+    if (!this.road[t] && (k === T.Mountain || k === T.Water)) return false;
+    return !this.blocker(t, climber);
+  }
+
+  private hurt(s: Struct, amount: number) {
+    if (s.hp <= 0) return;
+    s.hp -= amount;
+    if (s.hp > 0) return;
+    this.tally.lost++;
+    if (s.kind === 'home') this.tally.people += this.residents(s);
+    this.emit({ k: 'lost', kind: s.kind, x: s.x, z: s.z, size: s.size });
+    this.removeStruct(s);
+    if (s.kind === 'hall') {
+      this.over = true;
+      return;
+    }
+    if (s.kind === 'outpost') {
+      const at = sectorAt(s.x, s.z);
+      this.owners[at] = Owner.None;
+      this.say(`The outpost in ${SECTOR_DEFS[at].name} has fallen. You have lost the sector.`, 'bad');
+    } else if (!isZoned(s.kind)) this.lost.push({ kind: s.kind, x: s.x, z: s.z });
+  }
+
+  /** Swaps the last creature into the gap so the arrays stay packed. */
+  private drop(i: number) {
+    const j = --this.count;
+    if (i === j) return;
+    for (const a of [this.cx, this.cz, this.px, this.pz, this.vx, this.vz, this.chp, this.cid, this.climbs, this.onWall, this.walled])
+      a[i] = a[j];
+  }
+
+  private nearest(x: number, z: number, range: number, min: number, out: number[], limit: number): number[] {
+    out.length = 0;
+    const r = Math.ceil(range), tx = x | 0, tz = z | 0;
+    const found: [number, number][] = [];
+    for (let zz = Math.max(0, tz - r); zz <= Math.min(N - 1, tz + r); zz++)
+      for (let xx = Math.max(0, tx - r); xx <= Math.min(N - 1, tx + r); xx++) {
+        for (let i = this.head[zz * N + xx]; i >= 0; i = this.link[i]) {
+          if (this.chp[i] <= 0) continue;
+          const d = (this.cx[i] - x) ** 2 + (this.cz[i] - z) ** 2;
+          if (d > range * range || d < min * min) continue;
+          if (limit === 1) { if (!found.length || d < found[0][0]) found[0] = [d, i]; }
+          else found.push([d, i]);
+        }
+      }
+    if (limit > 1) found.sort((a, b) => a[0] - b[0]);
+    for (let k = 0; k < Math.min(limit, found.length); k++) out.push(found[k][1]);
+    return out;
+  }
+
+  private hits: number[] = [];
+
+  private fire() {
+    if (this.count) {
+      // The lists were built before movement; creatures move under a seventh of a tile per tick, so they still hold.
+      for (const s of this.structs) {
+        if (!s || (s.kind !== 'gun' && s.kind !== 'arc' && s.kind !== 'mortar')) continue;
+        s.cool -= DT * s.power;
+        if (s.cool > 0 || s.power <= 0) continue;
+        const x = s.x + 0.5, z = s.z + 0.5;
+        if (s.kind === 'gun') {
+          const w = WEAPONS.gun;
+          const [i] = this.nearest(x, z, w.range, 0, this.hits, 1);
+          if (i === undefined) { s.cool = 0.15; continue; }
+          s.cool = w.cooldown;
+          s.aim = Math.atan2(this.cx[i] - x, this.cz[i] - z);
+          this.chp[i] -= w.damage;
+          this.emit({ k: 'shot', x, z, tx: this.cx[i], tz: this.cz[i] });
+        } else if (s.kind === 'arc') {
+          const w = WEAPONS.arc;
+          const list = this.nearest(x, z, w.range, 0, this.hits, w.targets);
+          if (!list.length) { s.cool = 0.15; continue; }
+          s.cool = w.cooldown;
+          const pts = [x, z];
+          for (const i of list) { this.chp[i] -= w.damage; pts.push(this.cx[i], this.cz[i]); }
+          this.emit({ k: 'arc', pts });
+        } else {
+          const w = WEAPONS.mortar, r = w.range;
+          let best = 0, bx = 0, bz = 0;
+          for (let zz = Math.max(0, s.z - r); zz <= Math.min(N - 1, s.z + r); zz++)
+            for (let xx = Math.max(0, s.x - r); xx <= Math.min(N - 1, s.x + r); xx++) {
+              const n = this.crowd[zz * N + xx];
+              if (!n) continue;
+              const d = Math.hypot(xx - s.x, zz - s.z);
+              if (d > r || d < w.min) continue;
+              // A little per-tower taste stops every mortar choosing the same tile.
+              const score = n * (0.6 + 0.8 * hash01(s.id * 977 + zz * N + xx));
+              if (score > best) { best = score; bx = xx + 0.5; bz = zz + 0.5; }
+            }
+          if (!best) { s.cool = 0.3; continue; }
+          s.cool = w.cooldown;
+          s.aim = Math.atan2(bx - x, bz - z);
+          this.shells.push({ x: bx, z: bz, t: w.flight });
+          this.emit({ k: 'shell', x, z, tx: bx, tz: bz, time: w.flight });
+        }
+      }
+    }
+    for (let k = this.shells.length - 1; k >= 0; k--) {
+      const s = this.shells[k];
+      s.t -= DT;
+      if (s.t > 0) continue;
+      this.shells.splice(k, 1);
+      const w = WEAPONS.mortar;
+      for (const i of this.nearest(s.x, s.z, w.splash, 0, this.hits, 200)) this.chp[i] -= w.damage;
+      this.emit({ k: 'boom', x: s.x, z: s.z });
+    }
+    for (let i = this.count - 1; i >= 0; i--) {
+      if (this.chp[i] > 0) continue;
+      if (this.attacking) this.tally.killed++;
+      this.emit({ k: 'die', x: this.cx[i], z: this.cz[i], climber: this.climbs[i] === 1 });
+      this.drop(i);
+    }
+  }
+
+  // ---------------------------------------------------------------- saving
+
+  /** Saves the town. Only meaningful in calm: creatures and shells in flight are not stored. */
+  save(): SaveData {
+    const roads: number[] = [], zones: [number, number][] = [];
+    for (let i = 0; i < TILES; i++) {
+      if (this.road[i]) roads.push(i);
+      if (this.zone[i]) zones.push([i, this.zone[i]]);
+    }
+    return {
+      v: 1, seed: this.seed, rng: this.rng.state, time: this.time, money: this.money, roads, zones,
+      structs: this.structs.filter((s) => s !== null).map((s) => [s.kind, s.x, s.z, s.level, s.hp]),
+      owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
+    };
+  }
+
+  static load(d: SaveData): Sim {
+    const g = new Sim(d.seed, false);
+    g.rng.state = d.rng;
+    g.time = d.time;
+    g.money = d.money;
+    for (const i of d.roads) {
+      g.road[i] = 1;
+      if (g.terrain[i] === T.Mountain) g.terrain[i] = T.Grass;
+    }
+    for (const [i, k] of d.zones) g.zone[i] = k;
+    for (const [kind, x, z, level, hp] of d.structs) g.addStruct(kind, x, z, level).hp = hp;
+    g.owners.set(d.owners);
+    g.hive = { ...d.hive };
+    g.siege = d.siege;
+    g.nextSiege = d.nextSiege;
+    g.lost = d.lost.slice();
+    g.refresh();
+    return g;
+  }
+}
+
+export function isZoned(k: Kind) {
+  return k === 'home' || k === 'shop' || k === 'work';
+}

@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Legion city defence</title>
+<meta name="claude:search" content="A 3D city builder with tower defence that runs in the browser. You draw roads, zone homes, shops and industry, power the town, then hold off sieges by a hive horde that follows your roads and learns to climb your walls. Low-poly map that zooms from single streets out to coloured sectors, like SimCity crossed with tower defence.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&display=swap">
+</head>
+<body>
+<canvas id="view" aria-label="Map of the city and the land around it"></canvas>
+<div id="labels" aria-hidden="true"></div>
+<header id="top"></header>
+<nav id="side" aria-label="View"></nav>
+<div id="messages" role="status"></div>
+<footer id="bottom"></footer>
+<div id="modal" hidden></div>
+<p id="boot">Raising the land</p>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
