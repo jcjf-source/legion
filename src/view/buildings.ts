@@ -15,7 +15,28 @@ export function litMaterial() {
     vert: 'vGlow = glow * lit;',
     fragHead: 'varying float vGlow;',
     frag: /* glsl */ `
-      if (vGlow > 0.0) totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 1.9 + uSkyCol * 0.22 * (1.0 - uNight);
+      vec3 face = normalize(cross(dFdx(vW), dFdy(vW)));
+      if (vGlow > 0.0) {
+        // Glass mirrors the sky by day and shows a lit room at night.
+        vec3 look = reflect(normalize(vW - cameraPosition), face);
+        float up = smoothstep(-0.25, 0.7, look.y + (texture2D(uNoise, look.xz * 0.35 + vW.xz * 0.02).r - 0.5) * 0.6);
+        totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 1.9 + uSkyCol * (0.08 + 0.75 * up) * (1.0 - uNight * 0.85);
+        totalEmissiveRadiance += uSunCol * pow(max(dot(look, uSunDir), 0.0), 24.0) * 1.6 * cloudShade(vW.xz) * (1.0 - uNight);
+      } else if (vGlow == 0.0) {
+        // Brick courses, roof tiles, gravel and weathering, faded out before they get small enough to shimmer.
+        float soft = 1.0 - uFlat, along = abs(face.x) > abs(face.z) ? vW.z : vW.x;
+        float wall = 1.0 - smoothstep(0.1, 0.3, abs(face.y)), slope = smoothstep(0.25, 0.4, face.y) * (1.0 - smoothstep(0.9, 0.97, face.y));
+        float rows = vW.y * mix(26.0, 30.0, slope), near = 1.0 - smoothstep(0.15, 0.45, fwidth(rows));
+        float row = floor(rows), shift = mod(row, 2.0) * 0.5, col = along * mix(13.0, 20.0, slope) + shift;
+        float gap = smoothstep(0.0, 0.18, fract(rows)) * (1.0 - 0.6 * slope * fract(rows)) * smoothstep(0.0, 0.1, fract(col));
+        float each = fract(sin(row * 12.99 + floor(col) * 78.23) * 43758.5);
+        float brick = mix(1.0, (0.72 + 0.3 * gap) * (0.9 + 0.2 * each), near * max(wall * 0.55, slope));
+        float stain = texture2D(uNoise, vec2(along * 0.4, vW.y * 0.09) + 0.3 * floor(vW.xz)).g;
+        float flatTop = smoothstep(0.97, 0.99, face.y);
+        float worn = mix(0.82 + 0.36 * stain, 0.72 + 0.56 * texture2D(uNoise, vW.xz * 0.7).b, flatTop);
+        diffuseColor.rgb *= mix(1.0, brick * worn, soft);
+        diffuseColor.rgb *= 1.0 + flatTop * 0.18;
+      }
       else if (vGlow < 0.0) totalEmissiveRadiance += diffuseColor.rgb * -vGlow * (0.25 + uNight * 1.9);`,
   });
 }
@@ -34,7 +55,7 @@ function leafMaterial() {
   });
 }
 
-/** One instanced mesh that grows as needed. */
+/** One instanced mesh that grows as needed. It keeps a full list, and hands the graphics card only what the camera can see. */
 class Batch {
   mesh!: THREE.InstancedMesh;
   private lit!: THREE.InstancedBufferAttribute;
@@ -52,10 +73,11 @@ class Batch {
     this.mesh.setColorAt(0, new THREE.Color(1, 1, 1));
     this.mesh.castShadow = this.mesh.receiveShadow = this.shadow;
     this.mesh.frustumCulled = false;
+    const ends = this.geo.userData.ends as number[];
+    this.mesh.onBeforeShadow = () => geo.setDrawRange(0, ends[0]);
+    this.mesh.onAfterShadow = () => geo.setDrawRange(0, ends[Batch.trim ? 2 : 1]);
+    this.mesh.onBeforeRender = () => geo.setDrawRange(0, ends[Batch.trim ? 2 : 1]);
     if (old) {
-      this.mesh.instanceMatrix.array.set(old.instanceMatrix.array);
-      this.mesh.instanceColor!.array.set(old.instanceColor!.array);
-      this.lit.array.set(old.geometry.getAttribute('lit').array);
       this.parent.remove(old);
       old.geometry.dispose();
       old.dispose();
@@ -63,17 +85,31 @@ class Batch {
     this.parent.add(this.mesh);
     this.cap = cap;
   }
+  /** Window frames and the like, worth drawing only up close. */
+  static trim = true;
+  private all: number[] = [];
   begin() { this.n = 0; }
   add(m: THREE.Matrix4, tint: THREE.Color, lit: number) {
-    if (this.n >= this.cap) this.reserve(this.cap * 2);
-    this.mesh.setMatrixAt(this.n, m);
-    this.mesh.setColorAt(this.n, tint);
-    this.lit.array[this.n] = lit;
+    m.toArray(this.all, this.n * 20);
+    tint.toArray(this.all, this.n * 20 + 16);
+    this.all[this.n * 20 + 19] = lit;
     this.n++;
   }
-  end() {
-    this.mesh.count = this.n;
-    this.mesh.visible = this.n > 0;
+  /** Copies the visible part of the list across. */
+  end(seen: (x: number, z: number) => boolean) {
+    if (this.n > this.cap) this.reserve(Math.max(this.n, this.cap * 2));
+    const { all } = this, at = this.mesh.instanceMatrix.array, col = this.mesh.instanceColor!.array;
+    let k = 0;
+    for (let i = 0; i < this.n; i++) {
+      const o = i * 20;
+      if (!seen(all[o + 12], all[o + 14])) continue;
+      for (let j = 0; j < 16; j++) at[k * 16 + j] = all[o + j];
+      for (let j = 0; j < 3; j++) col[k * 3 + j] = all[o + 16 + j];
+      this.lit.array[k++] = all[o + 19];
+    }
+    this.mesh.count = k;
+    this.mesh.visible = k > 0;
+    if (!k) return;
     this.mesh.instanceMatrix.needsUpdate = true;
     this.mesh.instanceColor!.needsUpdate = true;
     this.lit.needsUpdate = true;
@@ -148,7 +184,7 @@ export class Buildings {
       }
     }
     this.lightUp();
-    for (const b of Object.values(this.batches)) b.end();
+    this.showSeen();
     this.drawGround();
     this.plantTrees();
   }
@@ -187,6 +223,20 @@ export class Buildings {
     }
     lights.endStill();
   }
+
+  private frustum = new THREE.Frustum();
+  private seen = (x: number, z: number) => {
+    // Generous, so tall neighbours just out of view still drop their shadows into it.
+    for (const p of this.frustum.planes) if (p.normal.x * x + p.normal.y * 1.5 + p.normal.z * z + p.constant < -7) return false;
+    return true;
+  };
+  /** Call after the camera has moved. */
+  look(cam: THREE.Camera, trim: boolean) {
+    this.frustum.setFromProjectionMatrix(mat4.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+    Batch.trim = trim;
+    this.showSeen();
+  }
+  private showSeen() { for (const b of Object.values(this.batches)) b.end(this.seen); }
 
   /** True while new buildings are still rising and the batches need another pass. */
   get unsettled() { return this.settleAt > 0; }
@@ -313,8 +363,14 @@ export class Buildings {
           }
         lists.forEach((list, k) => {
           if (!list.length) return;
-          const m = new THREE.InstancedMesh(this.models[TREES[k][this.far ? 1 : 0]], mat, list.length);
-          m.userData.kind = k;
+          const geo = this.treeShape(k), full = geo.userData.full as number, m = new THREE.InstancedMesh(geo, mat, list.length);
+          const mid = [sx * 24 + 12, sz * 24 + 12];
+          // The plain shape is enough for shadows, and for woods in the distance.
+          m.onBeforeShadow = () => geo.setDrawRange(full, Infinity);
+          m.onBeforeRender = () => {
+            const off = Math.hypot(Math.max(0, Math.abs(mid[0] - this.eyeX) - 12), Math.max(0, Math.abs(mid[1] - this.eyeZ) - 12));
+            if (off < this.detail) geo.setDrawRange(0, full); else geo.setDrawRange(full, Infinity);
+          };
           list.forEach((code, n) => {
             const i = code % TILES, a = hash01(code * 5), b = hash01(code * 11), s = 0.8 + hash01(code * 17) * 0.85;
             m.setMatrixAt(n, place((i % N) + 0.1 + a * 0.8, 0, Math.floor(i / N) + 0.1 + b * 0.8, a * 6, s));
@@ -332,13 +388,30 @@ export class Buildings {
       }
   }
   private treeMat?: THREE.Material;
-  private far = false;
+  private detail = 0;
+  private eyeX = 0;
+  private eyeZ = 0;
+  private shapes: THREE.BufferGeometry[] = [];
 
-  /** Swaps the woods for plain shapes when they are too small on screen to tell. */
-  setFar(far: boolean) {
-    if (far === this.far) return;
-    this.far = far;
-    for (const t of this.trees) t.geometry = this.models[TREES[t.userData.kind][far ? 1 : 0]];
+  /** The detailed tree and its plain version, one after the other in the same buffers. */
+  private treeShape(k: number): THREE.BufferGeometry {
+    if (this.shapes[k]) return this.shapes[k];
+    const near = this.models[TREES[k][0]], far = this.models[TREES[k][1]], geo = new THREE.BufferGeometry();
+    for (const name of ['position', 'normal', 'color']) {
+      const a = near.getAttribute(name).array, b = far.getAttribute(name).array, both = new Float32Array(a.length + b.length);
+      both.set(a);
+      both.set(b, a.length);
+      geo.setAttribute(name, new THREE.BufferAttribute(both, 3));
+    }
+    geo.userData.full = near.getAttribute('position').count;
+    return (this.shapes[k] = geo);
+  }
+
+  /** Woods within `detail` tiles of the view's centre are drawn in full, the rest as plain shapes. */
+  setFar(x: number, z: number, detail: number) {
+    this.eyeX = x;
+    this.eyeZ = z;
+    this.detail = detail;
   }
 
   /** Parts that move every frame: blades and gun heads. */
@@ -356,6 +429,6 @@ export class Buildings {
         } else if (s.kind === 'gun') gun.add(place(x, 0.01, z, s.aim), this.tint, s.power > 0 ? 1 : 0);
         else if (s.kind === 'mortar') mortar.add(place(x, 0.01, z, s.aim), this.tint, 0);
       }
-    blades.end(); gun.end(); mortar.end();
+    blades.end(this.seen); gun.end(this.seen); mortar.end(this.seen);
   }
 }

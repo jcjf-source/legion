@@ -35,6 +35,9 @@ export class Ground {
         vec2 g = vW.xz;
         vec4 sp = texture2D(uSplat, g / ${N}.0);
         vec4 broad = texture2D(uNoise, g * 0.011), mid = texture2D(uNoise, g * 0.06), fine = texture2D(uNoise, g * 0.31);
+        // Smooth styles keep the big patches and drop the grit.
+        fine = mix(fine, vec4(0.5), uFlat);
+        mid = mix(mid, vec4(0.5), uFlat * 0.6);
         vec3 face = normalize(cross(dFdx(vW), dFdy(vW)));
         float up = abs(face.y);
         vec3 grass = mix(vec3(0.13, 0.25, 0.05), vec3(0.3, 0.4, 0.09), smoothstep(0.25, 0.75, broad.r + (mid.r - 0.5) * 0.5));
@@ -58,6 +61,8 @@ export class Ground {
         float vein = pow(1.0 - abs(mid.g * 2.0 - 1.0), 14.0) + pow(1.0 - abs(texture2D(uNoise, g * 0.13).r * 2.0 - 1.0), 18.0) * 0.6;
         float beat = 0.55 + 0.45 * sin(uTime * 1.7 - length(g - floor(g / ${SECTOR}.0) * ${SECTOR}.0 - ${SECTOR / 2}.0) * 0.45);
         totalEmissiveRadiance += vec3(1.0, 0.1, 0.42) * vein * sick * beat * (0.3 + uNight * 0.75);
+        // Dry yellow patches would turn acid once a smooth style brightens them, so nudge those to a clean green.
+        c = mix(c, vec3(0.2, 0.36, 0.1) * (0.75 + 0.5 * broad.r), uFlat * 0.75 * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.25, 0.6, sp.g)) * smoothstep(-0.1, 0.0, vW.y));
         diffuseColor.rgb = c;`,
     }));
     this.land.receiveShadow = true;

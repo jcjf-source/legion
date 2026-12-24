@@ -1,3 +1,4 @@
+import { STYLES, type StyleId } from '../view/style';
 import {
   AGES, AVENUE_COST, DAY, HIVE_HEARTS, HIVE_SECTOR, KINDS, MAX_TOWER, POLICIES, type PolicyId, STRIKE_COST, TECHS, type TechId, type Trait, type Kind, Owner, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, sectorAt, sectorCentre,
 } from '../sim/config';
@@ -487,9 +488,12 @@ export class UI {
       <button class="btn plain" data-m="help">How to play</button>
       ${sim.attacking || sim.won ? '' : '<button class="btn plain" data-m="stress">Stress test: send 3,000 creatures</button>'}
       <button class="btn plain" data-m="new">Start a new town</button></div>
+      <p><b>Art style</b></p><div class="pick three" role="group" aria-label="Art style">${(Object.keys(STYLES) as StyleId[]).map((k) =>
+        `<button data-m="s-${k}" aria-pressed="${k === world.style}">${STYLES[k].name}</button>`).join('')}</div>
       <p><b>Graphics</b></p><div class="pick" role="group" aria-label="Graphics">${(['auto', 'high', 'medium', 'low'] as const).map((q) =>
         `<button data-m="g-${q}" aria-pressed="${q === (world.auto ? 'auto' : world.quality)}">${q[0].toUpperCase()}${q.slice(1)}</button>`).join('')}</div>
       <p>${world.auto ? `Auto is using ${world.quality} right now. It steps down if your device runs slow.` : 'Lower settings run cooler and faster.'} The town saves itself in this browser between sieges.</p>`, (a) => {
+      if (a.startsWith('s-')) { world.chooseStyle(a.slice(2) as StyleId); this.showMenu(); }
       if (a.startsWith('g-')) { world.chooseQuality(a.slice(2) as 'auto' | 'high' | 'medium' | 'low'); this.showMenu(); }
       if (a === 'help') this.showWelcome();
       if (a === 'stress') { this.closeModal(); sim.callSiege(3000); }

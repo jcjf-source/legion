@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { Style } from './style';
 
 const VERT = 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 const LEVELS = 5;
@@ -26,29 +27,77 @@ export class Post {
       c += texture2D(tex, vUv + px).rgb + texture2D(tex, vUv - px).rgb + texture2D(tex, vUv + vec2(px.x, -px.y)).rgb + texture2D(tex, vUv + vec2(-px.x, px.y)).rgb;
       gl_FragColor = vec4(mix(texture2D(base, vUv).rgb, c / 16.0, keep), 1.0);
     }`, { tex: { value: null }, base: { value: null }, px: { value: new THREE.Vector2() }, keep: { value: 0.62 } });
-  private finish = this.pass(`uniform sampler2D tex, soft, glow; uniform float uExposure, uGlow, uFocus, uSeed; uniform vec3 uLift; varying vec2 vUv;
+  /** Contact shading: darkens corners, eaves and the foot of walls, worked out from depth alone. */
+  private nook = this.pass(`uniform sampler2D depth; uniform vec2 px, uClip, uTan; uniform float uReach; varying vec2 vUv;
+    float far(vec2 p) { float d = texture2D(depth, p).r; return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
+    vec3 at(vec2 p) { return vec3((p * 2.0 - 1.0) * uTan, -1.0) * far(p); }
+    void main() {
+      vec3 o = at(vUv), r = at(vUv + vec2(px.x, 0.0)), l = at(vUv - vec2(px.x, 0.0)), u = at(vUv + vec2(0.0, px.y)), b = at(vUv - vec2(0.0, px.y));
+      vec3 dx = abs(r.z - o.z) < abs(o.z - l.z) ? r - o : o - l, dy = abs(u.z - o.z) < abs(o.z - b.z) ? u - o : o - b;
+      vec3 n = normalize(cross(dx, dy));
+      vec2 cell = mod(gl_FragCoord.xy, 4.0);
+      float turn = fract(52.98 * fract(dot(cell, vec2(0.0671, 0.00584)))) * 6.28, dark = 0.0;
+      vec2 size = uReach / (-o.z * uTan) * 0.5;
+      for (int i = 0; i < 8; i++) {
+        float a = turn + float(i) * 2.4, k = sqrt((float(i) + 0.5) / 8.0);
+        vec3 v = at(vUv + vec2(cos(a), sin(a)) * k * size) - o;
+        float d = length(v) + 0.0001;
+        dark += max(0.0, dot(n, v) / d - 0.12) * (1.0 - smoothstep(uReach * 0.6, uReach * 1.8, d));
+      }
+      gl_FragColor = vec4(vec3(max(0.0, 1.0 - dark / 8.0 * 2.1)), 1.0);
+    }`, { depth: { value: null }, px: { value: new THREE.Vector2() }, uClip: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uReach: { value: 0.5 } });
+  private ao!: THREE.WebGLRenderTarget;
+  private dpr = 1;
+  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook; uniform float uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
+    float far(vec2 p) { float d = texture2D(depth, p).r; return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
     vec3 film(vec3 x) {
       // Narkowicz fit of the ACES curve
       return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     }
     void main() {
       vec3 c = texture2D(tex, vUv).rgb;
+      if (uNook > 0.0) {
+        float a = (texture2D(nook, vUv + uHalf).r + texture2D(nook, vUv - uHalf).r + texture2D(nook, vUv + vec2(uHalf.x, -uHalf.y)).r + texture2D(nook, vUv + vec2(-uHalf.x, uHalf.y)).r) * 0.25;
+        // Leave anything that shines alone.
+        c *= mix(1.0, a, uNook * (1.0 - smoothstep(0.7, 1.6, max(c.r, max(c.g, c.b)))));
+      }
+      float ink = 0.0;
+      if (uInk > 0.0) {
+        // Depth on a flat face changes evenly in 1/z, so any bend in it is a crease or an outline.
+        float m = 1.0 / far(vUv);
+        float h = 1.0 / far(vUv + vec2(uPx.x, 0.0)) + 1.0 / far(vUv - vec2(uPx.x, 0.0)) - 2.0 * m;
+        float v = 1.0 / far(vUv + vec2(0.0, uPx.y)) + 1.0 / far(vUv - vec2(0.0, uPx.y)) - 2.0 * m;
+        ink = smoothstep(0.0022, 0.0065, (abs(h) + abs(v)) / m) * uInk;
+        // Glowing eyes and muzzle flashes stay bright inside a dark crowd.
+        ink *= 1.0 - smoothstep(0.7, 1.5, max(c.r, max(c.g, c.b)));
+      }
       float edge = smoothstep(0.3, 0.54, abs(vUv.y - 0.48)) * uFocus;
       c = mix(c, texture2D(soft, vUv).rgb, edge);
       vec3 g = texture2D(glow, vUv).rgb;
       c = mix(c, g, 0.06) + max(g - 0.55, 0.0) * uGlow;
       c *= uExposure * 0.78;
       vec2 v = vUv - 0.5;
-      c *= 1.0 - dot(v, v) * 0.75;
+      c *= 1.0 - dot(v, v) * 0.75 * uVignette;
+      c *= mix(vec3(1.0), uLight, smoothstep(0.1, 0.7, dot(c, vec3(0.33))));
       c = film(c);
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(l), c, 1.16);
+      c = mix(vec3(l), c, 1.16 * uSaturation);
+      c = mix(vec3(0.18), c, uContrast) + uShade * (1.0 - l) * (1.0 - l);
       c += uLift * (1.0 - l) * (1.0 - l) * 0.28;
       c = pow(max(c, 0.0), vec3(1.0 / 2.2));
-      c += (fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.018;
+      if (uDots > 0.0) {
+        // Printed dots, bigger where it is darker.
+        vec2 g = mat2(0.7071, 0.7071, -0.7071, 0.7071) * gl_FragCoord.xy / uDot;
+        float lum = dot(c, vec3(0.3, 0.6, 0.1)), r = length(fract(g) - 0.5);
+        c *= 1.0 - 0.2 * uDots * smoothstep(0.62, 0.3, lum) * (1.0 - smoothstep(0.28, 0.4, r));
+      }
+      c = mix(c, vec3(0.045, 0.035, 0.09), ink * 0.92);
+      c += (fract(sin(dot(gl_FragCoord.xy + uSeed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.012 * (1.0 + uGrain);
       gl_FragColor = vec4(c, 1.0);
     }`, {
     tex: { value: null }, soft: { value: null }, glow: { value: null }, uExposure: { value: 1 }, uGlow: { value: 0.5 },
+    depth: { value: null }, nook: { value: null }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
+    uClip: { value: new THREE.Vector2() }, uPx: { value: new THREE.Vector2() }, uHalf: { value: new THREE.Vector2() }, uShade: { value: new THREE.Vector3() }, uLight: { value: new THREE.Vector3(1, 1, 1) },
     uFocus: { value: 0 }, uSeed: { value: 0 }, uLift: { value: new THREE.Color() },
   });
 
@@ -64,9 +113,13 @@ export class Post {
     return new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader, uniforms, depthTest: false, depthWrite: false });
   }
 
-  resize(w: number, h: number, samples: number) {
-    for (const t of [this.hdr, ...this.down, ...this.up]) t?.dispose();
+  resize(w: number, h: number, samples: number, dpr: number) {
+    this.dpr = dpr;
+    this.hdr?.depthTexture?.dispose();
+    for (const t of [this.hdr, this.ao, ...this.down, ...this.up]) t?.dispose();
     this.hdr = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples });
+    this.hdr.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+    this.ao = new THREE.WebGLRenderTarget(Math.max(2, w >> 1), Math.max(2, h >> 1), { depthBuffer: false });
     this.down = [];
     this.up = [];
     for (let i = 0; i < LEVELS; i++) {
@@ -84,7 +137,7 @@ export class Post {
     r.render(this.scene, this.cam);
   }
 
-  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.Camera, o: { exposure: number; lift: THREE.Color; focus: number; glow: number }) {
+  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.PerspectiveCamera, o: { exposure: number; lift: THREE.Color; focus: number; glow: number; nook: number; ink: number; reach: number; style: Style }) {
     r.setRenderTarget(this.hdr);
     r.render(scene, cam);
     const scene3d = { ...r.info.render };
@@ -103,13 +156,39 @@ export class Post {
       this.blit(r, this.grow, this.up[i]);
       from = this.up[i];
     }
+    const st = o.style;
+    f.uClip.value.set(cam.near, cam.far);
+    f.uNook.value = o.nook;
+    if (o.nook > 0) {
+      const n = this.nook.uniforms, tan = Math.tan((cam.fov * Math.PI) / 360);
+      n.depth.value = this.hdr.depthTexture;
+      n.px.value.set(1 / this.ao.width, 1 / this.ao.height);
+      n.uClip.value.set(cam.near, cam.far);
+      n.uTan.value.set(tan * cam.aspect, tan);
+      n.uReach.value = o.reach;
+      this.blit(r, this.nook, this.ao);
+      f.nook.value = this.ao.texture;
+      f.uHalf.value.set(1 / this.ao.width, 1 / this.ao.height);
+    }
+    f.depth.value = this.hdr.depthTexture;
+    const line = Math.max(1, this.dpr * 0.7);
+    f.uPx.value.set(line / this.hdr.width, line / this.hdr.height);
+    f.uInk.value = o.ink * st.ink;
+    f.uDots.value = st.dots;
+    f.uDot.value = 3.2 * this.dpr;
+    f.uContrast.value = st.contrast;
+    f.uSaturation.value = st.saturation;
+    f.uVignette.value = st.vignette;
+    f.uGrain.value = st.grain;
+    f.uShade.value.fromArray(st.shade);
+    f.uLight.value.fromArray(st.light);
     f.tex.value = this.hdr.texture;
     f.soft.value = this.down[1].texture;
     f.glow.value = from.texture;
-    f.uExposure.value = o.exposure;
+    f.uExposure.value = o.exposure * st.exposure;
     f.uLift.value.copy(o.lift);
-    f.uFocus.value = o.focus;
-    f.uGlow.value = o.glow;
+    f.uFocus.value = Math.min(1, o.focus * st.focus);
+    f.uGlow.value = o.glow * st.glow;
     f.uSeed.value = (f.uSeed.value + 1.7) % 61;
     this.blit(r, this.finish, null);
     return scene3d;

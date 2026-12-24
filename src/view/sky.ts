@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { DAY } from '../sim/config';
 import type { Sim } from '../sim/sim';
 import { env } from './env';
+import type { Style } from './style';
 
 interface Hour {
   sun: number; power: number; high: number; turn: number; // colour, strength, height and bearing in degrees
@@ -34,7 +35,7 @@ export class Sky {
   }
 
   /** Returns true when the sun has moved far enough for shadows to need redrawing. */
-  update(sim: Sim, dt: number, sun: THREE.DirectionalLight, fill: THREE.HemisphereLight): boolean {
+  update(sim: Sim, dt: number, sun: THREE.DirectionalLight, fill: THREE.HemisphereLight, style: Style): boolean {
     const goal = this.goal(sim);
     if (this.clock < 0) this.clock = goal;
     const now = this.clock % 4, ahead = (goal - now + 4) % 4;
@@ -44,14 +45,14 @@ export class Sky {
     const num = (f: 'power' | 'high' | 'fill' | 'night' | 'clouds' | 'exposure') => a[f] + (b[f] - a[f]) * k;
 
     mixc(a.sun, b.sun, k, sun.color);
-    sun.intensity = num('power');
+    sun.intensity = num('power') * style.sun;
     mixc(a.sky, b.sky, k, fill.color);
     mixc(a.ground, b.ground, k, fill.groundColor);
-    fill.intensity = num('fill');
+    fill.intensity = num('fill') * style.sky;
     mixc(a.lift, b.lift, k, this.lift);
     this.exposure = num('exposure');
     env.uNight.value = num('night');
-    env.uClouds.value = num('clouds');
+    env.uClouds.value = Math.min(0.75, num('clouds') * style.clouds);
     env.uSunCol.value.copy(sun.color).multiplyScalar(sun.intensity / Math.PI);
     env.uSkyCol.value.copy(fill.color).multiplyScalar(fill.intensity / Math.PI);
     mixc(a.fog, b.fog, k, env.uFogCol.value);

@@ -50,11 +50,17 @@ export const env = {
   uFogNear: { value: 100 },
   uFogFar: { value: 400 },
   uClouds: { value: 0.5 },
+  /** Set by the art style: stepped light, smooth surfaces, and gamma and strength of surface colours. */
+  uBands: { value: 0 },
+  uFlat: { value: 0 },
+  uGloss: { value: 0 },
+  uTone: { value: new THREE.Vector2(1, 1) },
 };
 
 export const GLSL = /* glsl */ `
   uniform sampler2D uNoise, uLight, uSplat;
-  uniform float uTime, uNight, uFogNear, uFogFar, uClouds;
+  uniform float uTime, uNight, uFogNear, uFogFar, uClouds, uBands, uFlat, uGloss;
+  uniform vec2 uTone;
   uniform vec3 uSunDir, uSunCol, uSkyCol, uFogCol;
   float cloudShade(vec2 p) {
     float c = texture2D(uNoise, p * 0.0065 + vec2(uTime * 0.0035, uTime * 0.0018)).a;
@@ -62,6 +68,14 @@ export const GLSL = /* glsl */ `
   }
   vec3 lampLight(vec3 w) {
     return texture2D(uLight, w.xz / ${N}.0).rgb * exp(-max(w.y, 0.0) * 0.55);
+  }
+  vec3 tone(vec3 c) {
+    c = pow(max(c, 0.0), vec3(uTone.x));
+    return max(mix(vec3(dot(c, vec3(0.3, 0.6, 0.1))), c, uTone.y), 0.0);
+  }
+  /** Turns a smooth amount of sunlight into three clear steps when the style asks for it. */
+  float step3(float k) {
+    return mix(k, smoothstep(0.1, 0.14, k) * 0.5 + smoothstep(0.42, 0.47, k) * 0.42, uBands);
   }
   vec3 withFog(vec3 c, float depth) {
     return mix(c, uFogCol, smoothstep(uFogNear, uFogFar, depth));
@@ -95,11 +109,21 @@ export function dress<M extends THREE.Material>(mat: M, o: Dress): M {
         vW = (modelMatrix * wPos).xyz;`);
     s.fragmentShader = s.fragmentShader
       .replace('#include <common>', `#include <common>\nvarying vec3 vW;\n${GLSL}\n${o.fragHead ?? ''}`)
-      .replace('#include <color_fragment>', `#include <color_fragment>\n${o.frag ?? ''}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>\n${o.frag ?? ''}\ndiffuseColor.rgb = tone(diffuseColor.rgb);`)
       .replace('#include <aomap_fragment>', /* glsl */ `
         reflectedLight.directDiffuse *= cloudShade(vW.xz);
+        if (uBands > 0.0) {
+          vec3 full = max(diffuseColor.rgb * uSunCol, vec3(0.0005));
+          float k = dot(reflectedLight.directDiffuse, vec3(1.0)) / dot(full, vec3(1.0));
+          reflectedLight.directDiffuse *= step3(k) / max(k, 0.001);
+        }
         float grounded = 1.0 - 0.5 * texture2D(uSplat, vW.xz / ${N}.0).a * (1.0 - smoothstep(0.0, 0.7, vW.y));
         reflectedLight.indirectDiffuse *= grounded;
+        if (uGloss > 0.0) {
+          vec3 eyeward = normalize(vViewPosition);
+          float sheen = pow(max(dot(normal, normalize(eyeward + (viewMatrix * vec4(uSunDir, 0.0)).xyz)), 0.0), 18.0);
+          reflectedLight.directDiffuse += (uSunCol * sheen * 0.8 + uSkyCol * pow(1.0 - max(dot(normal, eyeward), 0.0), 3.0)) * uGloss;
+        }
         // Strong coloured light washes out what it lands on, or orange lamps would turn grass neon.
         vec3 lamp = lampLight(vW);
         float pale = dot(diffuseColor.rgb, vec3(0.3, 0.6, 0.1));

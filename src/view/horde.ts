@@ -137,11 +137,12 @@ export class HordeView {
           base = mix(base, color * 0.5 + vec3(0.13, 0.22, 0.28), shelled * body);
           base = mix(base, color * 0.5 + vec3(0.6, 0.12, 0.03), runner * body);
           base = mix(base, color + vec3(0.16, 0.0, 0.03), breaker * body);
+          base = tone(base);
           vec3 hot = mix(mix(mix(vec3(1.0, 0.09, 0.3), vec3(1.0, 0.55, 0.08), climber), vec3(0.15, 0.7, 1.0), shelled), vec3(1.0, 0.25, 0.03), runner);
           vec3 eye = normalize(cameraPosition - w);
           float rim = pow(1.0 - abs(dot(nn, eye)), 3.0);
           float shade = cloudShade(w.xz);
-          vC = base * (uSkyCol * (0.7 + 0.3 * nn.y) + uSunCol * max(0.0, dot(nn, uSunDir)) * shade + lampLight(vec3(w.x, 0.1, w.z)) * (0.8 + 0.4 * nn.y));
+          vC = base * (uSkyCol * (0.7 + 0.3 * nn.y) + uSunCol * step3(max(0.0, dot(nn, uSunDir)) * shade) + lampLight(vec3(w.x, 0.1, w.z)) * (0.8 + 0.4 * nn.y));
           vC += rim * (uSkyCol * 0.9 + uSunCol * 0.15 + hot * 0.1) * body;
           vC += hot * glow * (0.7 + uNight * 2.6) * (0.75 + 0.25 * sin(uTime * 5.0 + look.x * 30.0));
           vec4 m = viewMatrix * vec4(w, 1.0);

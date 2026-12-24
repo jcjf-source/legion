@@ -8,10 +8,14 @@ export class Shape {
   pos: number[] = [];
   col: number[] = [];
   glow: number[] = [];
+  /** Runs of triangles to list last, so they can be left out of shadows or skipped from afar: 1 glass, 2 trim. */
+  private part: number[] = [];
+  private layer = 0;
 
   tri(a: number[], b: number[], c: number[], color: number, glow = 0) {
     this.pos.push(...a, ...b, ...c);
     tmp.set(color);
+    this.part.push(this.layer);
     for (let i = 0; i < 3; i++) {
       this.col.push(tmp.r, tmp.g, tmp.b);
       this.glow.push(glow);
@@ -74,8 +78,11 @@ export class Shape {
     const face = (cx: number, y0: number, cz: number, ax: number, az: number, nx: number, nz: number, n: number) => {
       const r = hash01(n * 31 + this.pos.length), on = r < 0.3 ? 0.04 : 0.35 + r * 0.75, h = size * tall, s = size / 2;
       const q = (k: number, up: number, o: number) => [cx + ax * k + nx * o, y0 + up, cz + az * k + nz * o];
+      this.layer = 2;
       if (size > 0.1) this.quad(q(-s - 0.014, -0.02, e), q(s + 0.014, -0.02, e), q(s + 0.014, h + 0.014, e), q(-s - 0.014, h + 0.014, e), frame);
+      this.layer = 1;
       this.quad(q(-s, 0, e * 2), q(s, 0, e * 2), q(s, h, e * 2), q(-s, h, e * 2), glass, on);
+      this.layer = 0;
     };
     for (let r = 0; r < rows; r++)
       for (let c = 0; c < cols; c++) {
@@ -106,10 +113,20 @@ export class Shape {
   }
 
   build(): THREE.BufferGeometry {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.col, 3));
-    g.setAttribute('glow', new THREE.Float32BufferAttribute(this.glow, 1));
+    const g = new THREE.BufferGeometry(), pos: number[] = [], col: number[] = [], glow: number[] = [], ends = [0, 0, 0];
+    for (let layer = 0; layer < 3; layer++) {
+      for (let t = 0; t < this.part.length; t++) {
+        if (this.part[t] !== layer) continue;
+        for (let k = t * 9; k < t * 9 + 9; k++) { pos.push(this.pos[k]); col.push(this.col[k]); }
+        for (let k = t * 3; k < t * 3 + 3; k++) glow.push(this.glow[k]);
+      }
+      ends[layer] = pos.length / 3;
+    }
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('glow', new THREE.Float32BufferAttribute(glow, 1));
+    // How many vertices to draw for shadows, from afar, and close up.
+    g.userData.ends = ends;
     g.computeVertexNormals();
     return g;
   }

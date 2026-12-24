@@ -12,14 +12,15 @@ import { HordeView } from './horde';
 import { LightField } from './lightfield';
 import { Post } from './post';
 import { Sky } from './sky';
+import { STYLES, applyStyle, type StyleId } from './style';
 
 export type Quality = 'high' | 'medium' | 'low';
-const GRAPHICS = 'legion-graphics';
-interface Tier { ratio: number; samples: number; grass: number; shadow: number }
+const GRAPHICS = 'legion-graphics', STYLE = 'legion-style';
+interface Tier { ratio: number; samples: number; grass: number; shadow: number; nook: number }
 const TIERS: Record<Quality, Tier> = {
-  high: { ratio: 2, samples: 4, grass: 1, shadow: 2048 },
-  medium: { ratio: 1.4, samples: 2, grass: 0.5, shadow: 2048 },
-  low: { ratio: 1, samples: 0, grass: 0, shadow: 1024 },
+  high: { ratio: 2, samples: 4, grass: 1, shadow: 2048, nook: 0.85 },
+  medium: { ratio: 1.4, samples: 2, grass: 0.5, shadow: 1024, nook: 0.85 },
+  low: { ratio: 1, samples: 0, grass: 0, shadow: 1024, nook: 0 },
 };
 
 /** Everything that is drawn. It reads the simulation and never changes it. */
@@ -50,6 +51,7 @@ export class World {
   overlay: Overlay = 'none';
   picked = -1;
   quality: Quality = 'high';
+  style: StyleId = 'cinematic';
   /** Steps down by itself on slow devices until the player picks a setting. */
   auto = true;
   private slowFrames = 0;
@@ -94,6 +96,7 @@ export class World {
 
     this.scene.add(this.content, this.route, this.ghost, this.ring);
     this.recallQuality();
+    applyStyle(STYLES[this.style]);
     this.sun.shadow.mapSize.setScalar(TIERS[this.quality].shadow);
     this.setSim(sim);
     this.resize();
@@ -124,7 +127,7 @@ export class World {
     this.renderer.setPixelRatio(Math.min(tier.ratio, window.devicePixelRatio || 1));
     this.renderer.setSize(w, h, false);
     const px = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    this.post.resize(px.x, px.y, tier.samples);
+    this.post.resize(px.x, px.y, tier.samples, this.renderer.getPixelRatio());
     this.rig.resize(w, h);
   }
 
@@ -146,12 +149,20 @@ export class World {
     this.keepQuality();
   }
 
+  chooseStyle(s: StyleId) {
+    this.style = s;
+    applyStyle(STYLES[s]);
+    try { localStorage.setItem(STYLE, s); } catch { /* Fine, it lasts until the page closes. */ }
+  }
+
   private keepQuality() {
     try { localStorage.setItem(GRAPHICS, `${this.auto ? 'auto' : 'fixed'} ${this.quality}`); } catch { /* It just asks the device again next time. */ }
   }
 
   private recallQuality() {
     try {
+      const s = localStorage.getItem(STYLE);
+      if (s && s in STYLES) this.style = s as StyleId;
       const [how, q] = (localStorage.getItem(GRAPHICS) ?? '').split(' ');
       if (!(q in TIERS)) return;
       this.auto = how === 'auto';
@@ -207,16 +218,17 @@ export class World {
     const { rig, sim } = this;
     this.time += dt;
     rig.update(dt);
-    const mix = rig.sectorMix, span = rig.span;
+    const mix = rig.sectorMix, span = rig.span, style = STYLES[this.style];
 
     env.uTime.value += dt;
-    const turned = this.sky.update(sim, dt, this.sun, this.fill);
+    const turned = this.sky.update(sim, dt, this.sun, this.fill, style);
     const fog = this.scene.fog as THREE.Fog;
-    fog.near = env.uFogNear.value = rig.dist * (1.15 + mix * 2.5);
-    fog.far = env.uFogFar.value = rig.dist * (3.1 + mix * 5);
+    fog.near = env.uFogNear.value = rig.dist * (1.15 * style.clear + mix * 2.5);
+    fog.far = env.uFogFar.value = rig.dist * (3.1 * style.clear + mix * 5);
     const eye = { x: rig.x, z: rig.z, span };
 
     let shadows = rig.moved || turned;
+    if (rig.moved) this.buildings.look(rig.cam, span < 32 && this.quality !== 'low');
     if (this.seen !== sim.version) {
       this.seen = sim.version;
       this.ground.refresh();
@@ -230,7 +242,7 @@ export class World {
     rig.moved = false;
 
     this.buildings.animate(this.time, span < 120);
-    this.buildings.setFar(span > 62 || this.quality === 'low');
+    this.buildings.setFar(rig.x, rig.z, this.quality === 'low' ? 0 : span > 62 ? 0 : 8 + span * 0.5);
 
     const u = this.ground.uniforms;
     // The map colours are a tint, so the real city and its lights stay visible underneath.
@@ -254,7 +266,7 @@ export class World {
 
     this.effects.play(sim.events, span < 60, eye);
     this.effects.update(game, span < 75, eye);
-    this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), TIERS[this.quality].grass);
+    this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), style.grass ? TIERS[this.quality].grass : 0);
 
     this.routeAge += dt;
     if (this.routeAge > 1.5) { this.routeAge = 0; this.drawRoute(); }
@@ -287,7 +299,8 @@ export class World {
     }
     this.renderer.info.reset();
     this.stats = this.post.render(this.renderer, this.scene, rig.cam, {
-      exposure: this.sky.exposure, lift: this.sky.lift,
+      exposure: this.sky.exposure * (1 + (style.night - 1) * env.uNight.value), lift: this.sky.lift,
+      style, reach: 0.35 + rig.dist * 0.012, ink: 1 - 0.75 * smooth(45, 100, span), nook: TIERS[this.quality].nook * (1 - smooth(70, 105, span)),
       focus: this.quality === 'low' ? 0 : 0.85 * (1 - smooth(70, 105, span)), glow: 0.34 + env.uNight.value * 0.2,
     });
     this.adapt(dt);
