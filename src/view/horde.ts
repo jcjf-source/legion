@@ -1,50 +1,73 @@
 import * as THREE from 'three';
 import { MAX_CREATURES } from '../sim/config';
 import type { Sim } from '../sim/sim';
-import { GLSL, env } from './env';
+import { GLSL, LIT, detail, env } from './env';
 import { Shape } from './geometry';
 
-/** Plated body, hooked jaws and six jointed legs. `leg` tells the shader which vertices walk, and in what phase. */
+/** Domed plates, spines, hooked jaws and six jointed legs. `leg` tells the shader which vertices walk, and in what phase. */
 function creature(): THREE.BufferGeometry {
   const s = new Shape(), legs: number[] = [];
   const mark = (v: number) => { while (legs.length < s.pos.length / 3) legs.push(v); };
-  const D = 0x1d1120, M = 0x43193a, P = 0x6b2a55, H = 0xff3d7a;
-  // Overlapping plates from tail to head: position, half-width, height
-  const plates = [[-0.4, 0.05, 0.13], [-0.3, 0.13, 0.25], [-0.17, 0.18, 0.34], [-0.02, 0.17, 0.35], [0.12, 0.13, 0.29], [0.22, 0.1, 0.23]];
+  const D = 0x2a1830, M = 0x5a2450, P = 0x8a3a6e, H = 0xff3d7a, BONE = 0xc9a98c;
+  // Plates from tail to head: position, half-width, height. Each one flares out over the next.
+  const plates = [[-0.46, 0.03, 0.12], [-0.34, 0.12, 0.24], [-0.2, 0.18, 0.33], [-0.05, 0.19, 0.36], [0.09, 0.15, 0.32], [0.2, 0.11, 0.25]], ARC = 6;
+  const rim = (k: number, z: number, w: number, h: number) => {
+    const a = (k / ARC) * Math.PI;
+    return [-Math.cos(a) * w, 0.07 + Math.pow(Math.sin(a), 0.8) * (h - 0.07), z];
+  };
   for (let i = 0; i < plates.length - 1; i++) {
-    const [z0, w0, h0] = plates[i], [z1, w1, h1] = plates[i + 1], c = i % 2 ? M : P, lip = 0.02, b = 0.08;
-    for (const d of [-1, 1]) {
-      const a = [d * w0, b, z0], e = [d * w1, b, z1 + 0.03], f = [d * w1 * 0.55, h1 * 0.86 + lip, z1 + 0.03], g = [d * w0 * 0.55, h0 * 0.86, z0];
-      const t0 = [0, h0, z0], t1 = [0, h1 + lip, z1 + 0.03];
-      if (d > 0) s.quad(e, a, g, f, c).quad(f, g, t0, t1, i % 2 ? D : M);
-      else s.quad(a, e, f, g, c).quad(g, f, t1, t0, i % 2 ? D : M);
-      // Light leaks out between the plates
-      const o = 0.012;
-      if (d > 0) s.quad([e[0], b, e[2]], [f[0], f[1], f[2]], [f[0] * 0.98, f[1] - 0.02, f[2] + o], [e[0] * 0.96, b, e[2] + o], H, 0.42);
-      else s.quad([f[0], f[1], f[2]], [e[0], b, e[2]], [e[0] * 0.96, b, e[2] + o], [f[0] * 0.98, f[1] - 0.02, f[2] + o], H, 0.42);
+    const [z0, w0, h0] = plates[i], [z1, w1, h1] = plates[i + 1], back = z0 - 0.015;
+    for (let k = 0; k < ARC; k++) {
+      const a = rim(k, back, w0 * 1.1 + 0.012, h0 + 0.022), b = rim(k + 1, back, w0 * 1.1 + 0.012, h0 + 0.022), c = rim(k + 1, z1, w1 * 0.96, h1), d = rim(k, z1, w1 * 0.96, h1);
+      s.quad(d, c, b, a, k === 0 || k === ARC - 1 ? D : (i + k) % 2 ? M : P);
+      // The gap under each lip glows.
+      if (i > 0) s.quad(a, b, rim(k + 1, z0, w0 * 0.97, h0 - 0.004), rim(k, z0, w0 * 0.97, h0 - 0.004), H, 0.5);
     }
-    if (i > 0 && i < 4) s.tri([-0.025, h1 - 0.01, z1 - 0.05], [0.025, h1 - 0.01, z1 - 0.05], [0, h1 + 0.17, z1 - 0.13], P).tri([0.025, h1 - 0.01, z1 - 0.05], [-0.025, h1 - 0.01, z1 - 0.05], [0, h1 + 0.17, z1 - 0.13], D);
+    if (i > 0 && i < 5) {
+      const y = (h0 + h1) / 2, z = (z0 + z1) / 2, tall = 0.2 - Math.abs(i - 2.5) * 0.045;
+      for (const d of [-1, 0, 1]) {
+        const x = d * w0 * 0.62, base = y - Math.abs(d) * 0.07, top = [x * 1.5, base + tall * (d ? 0.7 : 1), z - 0.12];
+        s.tri([x - 0.022, base, z - 0.03], [x, base, z + 0.05], top, D).tri([x, base, z + 0.05], [x + 0.022, base, z - 0.03], top, P).tri([x + 0.022, base, z - 0.03], [x - 0.022, base, z - 0.03], top, D);
+      }
+    }
   }
-  // Head, jaws and eyes
-  s.quad([-0.1, 0.09, 0.24], [-0.045, 0.08, 0.4], [-0.03, 0.17, 0.38], [-0.06, 0.24, 0.24], M).quad([0.045, 0.08, 0.4], [0.1, 0.09, 0.24], [0.06, 0.24, 0.24], [0.03, 0.17, 0.38], M)
-    .quad([-0.03, 0.17, 0.38], [0.03, 0.17, 0.38], [0.06, 0.24, 0.24], [-0.06, 0.24, 0.24], P).quad([-0.045, 0.08, 0.4], [0.045, 0.08, 0.4], [0.03, 0.17, 0.38], [-0.03, 0.17, 0.38], D);
+  // Barbed tail
+  s.tri([-0.035, 0.11, -0.45], [0.035, 0.11, -0.45], [0, 0.3, -0.62], M).tri([0.035, 0.11, -0.45], [-0.035, 0.11, -0.45], [0, 0.3, -0.62], D).tri([-0.02, 0.27, -0.6], [0.02, 0.27, -0.6], [0, 0.36, -0.5], BONE).tri([0.02, 0.27, -0.6], [-0.02, 0.27, -0.6], [0, 0.36, -0.5], BONE);
+  // Head: wedge with a brow ridge
+  const nose = 0.42;
   for (const d of [-1, 1]) {
-    s.tri([d * 0.05, 0.08, 0.38], [d * 0.09, 0.1, 0.38], [d * 0.02, 0.05, 0.55], 0xc9a98c).tri([d * 0.09, 0.1, 0.38], [d * 0.05, 0.08, 0.38], [d * 0.02, 0.05, 0.55], 0xc9a98c);
-    const e = [[d * 0.036, 0.19, 0.372], [d * 0.075, 0.18, 0.31], [d * 0.062, 0.222, 0.29], [d * 0.032, 0.215, 0.345]];
-    if (d > 0) s.quad(e[0], e[1], e[2], e[3], H, 2.4); else s.quad(e[1], e[0], e[3], e[2], H, 2.4);
+    const f = (a: number[], b: number[], c: number[], e: number[], col: number, g = 0) => (d > 0 ? s.quad(a, b, c, e, col, g) : s.quad(b, a, e, c, col, g));
+    f([d * 0.05, 0.07, nose], [d * 0.12, 0.08, 0.19], [d * 0.1, 0.2, 0.19], [d * 0.04, 0.15, nose - 0.02], M);
+    f([d * 0.04, 0.15, nose - 0.02], [d * 0.1, 0.2, 0.19], [0, 0.27, 0.19], [0, 0.18, nose - 0.02], P);
+    // Brow, and two eyes a side
+    f([d * 0.03, 0.17, 0.385], [d * 0.105, 0.2, 0.26], [d * 0.09, 0.24, 0.24], [d * 0.025, 0.205, 0.36], D);
+    f([d * 0.043, 0.145, 0.405], [d * 0.074, 0.155, 0.345], [d * 0.066, 0.188, 0.335], [d * 0.038, 0.176, 0.39], H, 2.4);
+    f([d * 0.082, 0.155, 0.32], [d * 0.1, 0.162, 0.275], [d * 0.094, 0.187, 0.27], [d * 0.078, 0.18, 0.31], H, 1.8);
+    // Hooked jaws in two parts
+    const j0 = [d * 0.05, 0.09, 0.38], j1 = [d * 0.13, 0.08, 0.48], j2 = [d * 0.03, 0.05, 0.6];
+    for (const o of [0.03, -0.012]) {
+      s.tri([j0[0], j0[1] + 0.03, j0[2]], [j0[0] + d * 0.03, j0[1] - 0.02, j0[2]], [j1[0], j1[1] + o, j1[2]], D).tri([j0[0] + d * 0.03, j0[1] - 0.02, j0[2]], [j0[0], j0[1] + 0.03, j0[2]], [j1[0], j1[1] + o, j1[2]], D);
+      s.tri([j1[0], j1[1] + 0.03, j1[2]], [j1[0] - d * 0.03, j1[1] - 0.01, j1[2] - 0.02], [j2[0], j2[1] + o * 0.3, j2[2]], BONE).tri([j1[0] - d * 0.03, j1[1] - 0.01, j1[2] - 0.02], [j1[0], j1[1] + 0.03, j1[2]], [j2[0], j2[1] + o * 0.3, j2[2]], BONE);
+    }
   }
+  s.quad([-0.05, 0.07, nose], [0.05, 0.07, nose], [0.04, 0.15, nose - 0.02], [-0.04, 0.15, nose - 0.02], D).tri([-0.04, 0.15, nose - 0.02], [0.04, 0.15, nose - 0.02], [0, 0.18, nose - 0.02], D);
   mark(0);
+  // Three-sided limbs: thigh, shin and claw
+  const limb = (a: number[], b: number[], w0: number, w1: number, v: number, c: number) => {
+    const dir = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize(), u = new THREE.Vector3(0, 0, 1).cross(dir).normalize(), t = dir.clone().cross(u);
+    const p = (o: number[], w: number, k: number) => { const g = (k / 3) * 6.283; return [o[0] + (u.x * Math.cos(g) + t.x * Math.sin(g)) * w, o[1] + (u.y * Math.cos(g) + t.y * Math.sin(g)) * w, o[2] + (u.z * Math.cos(g) + t.z * Math.sin(g)) * w]; };
+    for (let k = 0; k < 3; k++) s.quad(p(a, w0, k), p(a, w0, k + 1), p(b, w1, k + 1), p(b, w1, k), k ? c : M);
+    mark(v);
+  };
   let n = 0;
   for (const d of [-1, 1])
-    for (const z of [-0.2, 0.0, 0.18]) {
-      const hip = [d * 0.13, 0.18, z], knee = [d * 0.31, 0.32, z * 1.5 + 0.02], foot = [d * 0.42, 0, z * 1.9 + 0.05], o = 0.03;
-      const seg = (a: number[], b: number[], w: number, v: number, c: number) => {
-        s.tri([a[0], a[1], a[2] - w], [a[0], a[1], a[2] + w], [b[0], b[1], b[2] + w * 0.4], c).tri([a[0], a[1], a[2] - w], [b[0], b[1], b[2] + w * 0.4], [b[0], b[1], b[2] - w * 0.4], c);
-        s.tri([a[0], a[1] + w, a[2]], [a[0], a[1] - w, a[2]], b, c);
-        mark(v);
-      };
-      seg(hip, knee, o, 0, M);
-      seg(knee, foot, o * 0.8, n++ % 2 ? 1 : -1, D);
+    for (const z of [-0.2, 0.0, 0.17]) {
+      const v = n++ % 2 ? 1 : -1, hip = [d * 0.13, 0.15, z], knee = [d * 0.31, 0.34, z * 1.6 + 0.02], shin = [d * 0.42, 0.13, z * 2.0 + 0.05], foot = [d * 0.45, 0, z * 2.1 + 0.09];
+      limb(hip, knee, 0.03, 0.034, 0, P);
+      limb(knee, shin, 0.034, 0.02, v, D);
+      limb(shin, foot, 0.02, 0.003, v, BONE);
+      s.tri([knee[0] - 0.015, knee[1], knee[2]], [knee[0] + 0.015, knee[1], knee[2]], [knee[0] + d * 0.03, knee[1] + 0.11, knee[2] - 0.05], D);
+      mark(0);
     }
   const g = s.build();
   g.setAttribute('leg', new THREE.Float32BufferAttribute(legs, 1));
@@ -93,7 +116,7 @@ export class HordeView {
   private yaw = new Float32Array(MAX_CREATURES);
   private ids = new Int32Array(MAX_CREATURES);
   private lift = new Float32Array(MAX_CREATURES);
-  uniforms = { ...env, uWalk: { value: 0 }, uScale: { value: 1 } };
+  uniforms = { ...env, ...detail, uWalk: { value: 0 }, uScale: { value: 1 } };
   shadow: THREE.Mesh;
   private blob = new THREE.InstancedBufferGeometry();
   private near = creature();
@@ -113,7 +136,7 @@ export class HordeView {
         attribute float glow, leg; attribute vec4 where; attribute vec2 look;
         uniform float uWalk, uScale;
         ${GLSL}
-        varying vec3 vC; varying float vD;
+        varying vec3 vBase, vHot, vW, vN, vO, vON; varying float vD, vGlow; flat varying vec2 vTurn;
         void main() {
           float ph = uWalk * 15.0 + look.x * 40.0;
           vec3 p = position;
@@ -139,20 +162,42 @@ export class HordeView {
           base = mix(base, color + vec3(0.16, 0.0, 0.03), breaker * body);
           base = tone(base);
           vec3 hot = mix(mix(mix(vec3(1.0, 0.09, 0.3), vec3(1.0, 0.55, 0.08), climber), vec3(0.15, 0.7, 1.0), shelled), vec3(1.0, 0.25, 0.03), runner);
-          vec3 eye = normalize(cameraPosition - w);
-          float rim = pow(1.0 - abs(dot(nn, eye)), 3.0);
-          float shade = cloudShade(w.xz);
-          vC = base * (uSkyCol * (0.7 + 0.3 * nn.y) + uSunCol * step3(max(0.0, dot(nn, uSunDir)) * shade) + lampLight(vec3(w.x, 0.1, w.z)) * (0.8 + 0.4 * nn.y));
-          vC += rim * (uSkyCol * 0.9 + uSunCol * 0.15 + hot * 0.1) * body;
-          vC += hot * glow * (0.7 + uNight * 2.6) * (0.75 + 0.25 * sin(uTime * 5.0 + look.x * 30.0));
+          vBase = base; vHot = hot; vW = w; vN = nn; vO = p; vON = normal; vGlow = glow; vTurn = vec2(c, n);
           vec4 m = viewMatrix * vec4(w, 1.0);
           vD = -m.z;
           gl_Position = projectionMatrix * m;
         }`,
       fragmentShader: /* glsl */ `
         ${GLSL}
-        varying vec3 vC; varying float vD;
-        void main() { gl_FragColor = vec4(withFog(vC, vD), 1.0); }`,
+        ${LIT}
+        uniform float uFine;
+        varying vec3 vBase, vHot, vW, vN, vO, vON; varying float vD, vGlow; flat varying vec2 vTurn;
+        void main() {
+          vec3 n = normalize(vN), eye = normalize(cameraPosition - vW), base = vBase;
+          float body = 1.0 - min(vGlow, 1.0), rough = 0.4;
+          if (uFine > 0.5) {
+            // Scales follow the body as it turns.
+            vec3 own = normalize(vON), bent = own;
+            vec2 t = skin(9.0, 2.2, 1.1 * (1.0 - uFlat), vO, own, bent);
+            n = normalize(mat3(vTurn.x, 0.0, -vTurn.y, 0.0, 1.0, 0.0, vTurn.y, 0.0, vTurn.x) * bent);
+            base *= mix(t.x * 1.25, 1.0, uFlat);
+            rough = 0.2 + t.y * 0.6;
+          }
+          if (!gl_FrontFacing) n = -n;
+          float shade = cloudShade(vW.xz), sun = max(0.0, dot(n, uSunDir)), low = smoothstep(0.0, 0.3, vO.y) * 0.65 + 0.35;
+          vec3 lamp = lampLight(vec3(vW.x, 0.1, vW.z));
+          vec3 c = base * (uSkyCol * (0.7 + 0.3 * n.y) * low + uSunCol * step3(sun * shade) + lamp * (0.8 + 0.4 * n.y));
+          float fres = 0.05 + 0.95 * pow(1.0 - max(dot(n, eye), 0.0), 5.0);
+          if (uFine > 0.5) {
+            float hit = max(dot(n, normalize(eye + uSunDir)), 0.0), tight = mix(120.0, 14.0, rough);
+            vec3 shine = skyAt(reflect(-eye, n), rough) * low * 0.9 + lamp * 0.8;
+            shine += uSunCol * pow(hit, tight) * tight * 0.12 * sun * shade;
+            c += shine * fres * (1.0 - rough * 0.5) * body * (1.0 - uBands);
+          }
+          c += pow(1.0 - abs(dot(n, eye)), 3.0) * (uSkyCol * 0.55 + uSunCol * 0.08 + vHot * 0.13) * body;
+          c += vHot * vGlow * (0.7 + uNight * 2.6) * (0.75 + 0.25 * sin(uTime * 5.0 + vO.z * 3.0));
+          gl_FragColor = vec4(withFog(c, vD), 1.0);
+        }`,
     });
 
     this.mesh = new THREE.Mesh(this.geo, mat);
@@ -181,12 +226,13 @@ export class HordeView {
   }
 
   /** `alpha` is how far we are between the last two game steps. */
-  update(alpha: number, dt: number, scale: number, visible: boolean) {
+  update(alpha: number, dt: number, scale: number, visible: boolean, eye: { x: number; z: number; span: number }) {
     const { sim } = this, n = sim.count;
     this.mesh.visible = this.shadow.visible = visible && n > 0;
     if (!this.mesh.visible) return;
     this.uniforms.uScale.value = scale;
-    const w = this.where.array as Float32Array, l = this.look.array as Float32Array, k = Math.min(1, dt * 9);
+    const w = this.where.array as Float32Array, l = this.look.array as Float32Array, k = Math.min(1, dt * 9), reach = eye.span * 1.5 + 8;
+    let m = 0;
     for (let i = 0; i < n; i++) {
       const want = Math.atan2(sim.vx[i], sim.vz[i]);
       if (this.ids[i] !== sim.cid[i]) {
@@ -198,18 +244,22 @@ export class HordeView {
         this.yaw[i] += Math.atan2(Math.sin(d), Math.cos(d)) * k;
         this.lift[i] += (sim.onWall[i] - this.lift[i]) * k;
       }
-      w[i * 4] = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha;
-      w[i * 4 + 1] = this.lift[i] * 0.78 + 0.01;
-      w[i * 4 + 2] = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
-      w[i * 4 + 3] = this.yaw[i];
-      l[i * 2] = (sim.cid[i] * 0.618034) % 1;
-      l[i * 2 + 1] = sim.breed[i];
+      const x = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha, z = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
+      // Out of sight costs nothing.
+      if (Math.abs(x - eye.x) > reach || Math.abs(z - eye.z) > reach) continue;
+      w[m * 4] = x;
+      w[m * 4 + 1] = this.lift[i] * 0.78 + 0.01;
+      w[m * 4 + 2] = z;
+      w[m * 4 + 3] = this.yaw[i];
+      l[m * 2] = (sim.cid[i] * 0.618034) % 1;
+      l[m * 2 + 1] = sim.breed[i];
+      m++;
     }
     this.where.clearUpdateRanges();
-    this.where.addUpdateRange(0, n * 4);
+    this.where.addUpdateRange(0, m * 4);
     this.look.clearUpdateRanges();
-    this.look.addUpdateRange(0, n * 2);
+    this.look.addUpdateRange(0, m * 2);
     this.where.needsUpdate = this.look.needsUpdate = true;
-    this.geo.instanceCount = this.blob.instanceCount = n;
+    this.geo.instanceCount = this.blob.instanceCount = m;
   }
 }

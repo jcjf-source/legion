@@ -6,35 +6,54 @@ import { dress } from './env';
 import type { LightField } from './lightfield';
 import { COLORS as C, LOOKS, SINGLE_MODELS, makeModels } from './models';
 import { Shape } from './geometry';
+import { SURFACE_TABLE } from './surfaces';
 
-/** Vertex colours, plus windows that light up at night in buildings with power, and signs that shine in colour. */
+const TABLE = `const float KINDS[${SURFACE_TABLE.length * 5}] = float[](${SURFACE_TABLE.flat().map((v) => v.toFixed(3)).join(', ')});`;
+
+/** Painted, bricked, tiled or steel surfaces, windows that light up at night in buildings with power, and signs that shine in colour. */
 export function litMaterial() {
-  return dress(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+  return dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
     key: 'lit',
-    vertHead: 'attribute float glow; attribute float lit; varying float vGlow;',
-    vert: 'vGlow = glow * lit;',
-    fragHead: 'varying float vGlow;',
+    vertHead: `attribute float glow, lit, surf; varying float vGlow; flat varying vec4 vSurf; flat varying float vMetal; ${TABLE}`,
+    vert: 'vGlow = glow * lit; int kind = int(surf + 0.5) * 5; vSurf = vec4(KINDS[kind], KINDS[kind + 1], KINDS[kind + 2], KINDS[kind + 3]); vMetal = KINDS[kind + 4];',
+    fragHead: 'varying float vGlow; flat varying vec4 vSurf; flat varying float vMetal;',
     frag: /* glsl */ `
-      vec3 face = normalize(cross(dFdx(vW), dFdy(vW)));
+      rough = vSurf.w;
+      metal = vMetal;
       if (vGlow > 0.0) {
         // Glass mirrors the sky by day and shows a lit room at night.
-        vec3 look = reflect(normalize(vW - cameraPosition), face);
-        float up = smoothstep(-0.25, 0.7, look.y + (texture2D(uNoise, look.xz * 0.35 + vW.xz * 0.02).r - 0.5) * 0.6);
-        totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 1.9 + uSkyCol * (0.08 + 0.75 * up) * (1.0 - uNight * 0.85);
-        totalEmissiveRadiance += uSunCol * pow(max(dot(look, uSunDir), 0.0), 24.0) * 1.6 * cloudShade(vW.xz) * (1.0 - uNight);
+        rough = 0.07;
+        bent += (texture2D(uNoise, vW.xz * 0.35 + vW.y * 0.3).rgb - 0.5) * 0.05;
+        diffuseColor.rgb *= 0.5;
+        #ifdef FINE
+          // A room sits behind the pane: curtains to the sides, a ceiling lamp, darker towards the floor.
+          vec2 pane = fract(vec2(dot(vW.xz, vec2(face.z, -face.x)) * 7.0, vW.y * 7.0));
+          float room = (0.55 + 0.6 * pane.y) * (0.75 + 0.4 * smoothstep(0.15, 0.4, abs(pane.x - 0.5)));
+        #else
+          float room = 1.0;
+        #endif
+        totalEmissiveRadiance += vec3(1.0, 0.56, 0.2) * vGlow * uNight * 2.1 * room;
+        vec3 look = reflect(normalize(vW - cameraPosition), normalize(bent));
+        // Seen from above, real panes mostly mirror the street. Tipping them up a little shows more sky.
+        look.y += 0.7;
+        // No two panes sit quite flat, and blinds are drawn in some, so each window has its own look.
+        float own = fract(vGlow * 91.7), streak = texture2D(uNoise, vec2(dot(vW.xz, vec2(face.z, -face.x)) + vW.y * 0.7, own) * 0.9).g;
+        float shine = (0.16 + 0.5 * own * own) * (0.35 + 1.3 * smoothstep(0.35, 0.7, streak));
+        totalEmissiveRadiance += skyAt(normalize(look), 0.05) * shine * (1.0 - uNight * 0.8);
       } else if (vGlow == 0.0) {
-        // Brick courses, roof tiles, gravel and weathering, faded out before they get small enough to shimmer.
-        float soft = 1.0 - uFlat, along = abs(face.x) > abs(face.z) ? vW.z : vW.x;
-        float wall = 1.0 - smoothstep(0.1, 0.3, abs(face.y)), slope = smoothstep(0.25, 0.4, face.y) * (1.0 - smoothstep(0.9, 0.97, face.y));
-        float rows = vW.y * mix(26.0, 30.0, slope), near = 1.0 - smoothstep(0.15, 0.45, fwidth(rows));
-        float row = floor(rows), shift = mod(row, 2.0) * 0.5, col = along * mix(13.0, 20.0, slope) + shift;
-        float gap = smoothstep(0.0, 0.18, fract(rows)) * (1.0 - 0.6 * slope * fract(rows)) * smoothstep(0.0, 0.1, fract(col));
-        float each = fract(sin(row * 12.99 + floor(col) * 78.23) * 43758.5);
-        float brick = mix(1.0, (0.72 + 0.3 * gap) * (0.9 + 0.2 * each), near * max(wall * 0.55, slope));
-        float stain = texture2D(uNoise, vec2(along * 0.4, vW.y * 0.09) + 0.3 * floor(vW.xz)).g;
         float flatTop = smoothstep(0.97, 0.99, face.y);
-        float worn = mix(0.82 + 0.36 * stain, 0.72 + 0.56 * texture2D(uNoise, vW.xz * 0.7).b, flatTop);
-        diffuseColor.rgb *= mix(1.0, brick * worn, soft);
+        vec4 grime = texture2D(uNoise, vec2(dot(vW.xz, vec2(face.z, -face.x)) * 0.4, vW.y * 0.09) + 0.3 * floor(vW.xz));
+        float worn = mix(0.8 + 0.4 * grime.g, 0.74 + 0.52 * texture2D(uNoise, vW.xz * 0.7).b, flatTop);
+        #ifdef FINE
+          vec2 t = skin(vSurf.x, vSurf.y, vSurf.z, vW, face, bent);
+          worn *= t.x;
+          // Rust and dirt take the shine off metal.
+          float rust = metal * smoothstep(0.5, 0.75, grime.r + t.y * 0.25);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.2, 0.09, 0.04), rust * 0.35);
+          metal *= 1.0 - rust * 0.8;
+          rough = clamp(rough + (t.y - 0.15) * 0.4 + rust * 0.4 + (grime.g - 0.5) * 0.15, 0.08, 1.0);
+        #endif
+        diffuseColor.rgb *= mix(1.0, worn, 1.0 - uFlat);
         diffuseColor.rgb *= 1.0 + flatTop * 0.18;
         mirror = uWet * flatTop * 0.3;
       }
@@ -42,17 +61,28 @@ export function litMaterial() {
   });
 }
 
-/** Trees lean with the wind, more towards the top. */
+/** Trees lean with the wind, more towards the top, and let some sun through their leaves. */
 function leafMaterial() {
-  return dress(new THREE.MeshLambertMaterial({ vertexColors: true }), {
+  return dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
     key: 'leaf',
-    vertHead: 'uniform sampler2D uNoise; uniform float uTime;',
+    vertHead: 'uniform sampler2D uNoise; uniform float uTime; varying float vUp;',
+    fragHead: 'varying float vUp;',
     vert: /* glsl */ `
+      vUp = transformed.y;
       #ifdef USE_INSTANCING
         vec2 root = instanceMatrix[3].xz;
         float gust = texture2D(uNoise, root * 0.02 + uTime * vec2(0.05, 0.02)).b - 0.35;
         transformed.xz += (vec2(0.8, 0.4) * gust * 0.16 + sin(uTime * 2.1 + root.x * 3.0) * 0.012) * transformed.y * transformed.y;
       #endif`,
+    frag: /* glsl */ `
+      rough = 0.7;
+      #ifdef FINE
+        vec2 t = skin(11.0, 1.9, 1.5, vW, face, bent);
+        diffuseColor.rgb *= mix(t.x * 1.25, 1.0, uFlat);
+      #endif
+      diffuseColor.rgb *= 0.6 + 0.4 * smoothstep(0.0, 0.8, vUp);
+      vec3 sight = normalize(vW - cameraPosition);
+      totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 1.1, 0.4) * uSunCol * pow(max(dot(sight, uSunDir), 0.0), 2.0) * 0.55 * cloudShade(vW.xz);`,
   });
 }
 
@@ -148,10 +178,21 @@ export class Buildings {
       if (/^(pine|oak|birch|car)/.test(name)) continue;
       this.batches[name] = new Batch(name === 'nest' || name === 'spire' ? this.scenery : this.group, geo, mat);
     }
-    this.roads = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), {
+    this.roads = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshStandardMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), {
       key: 'road',
-      // Worn tarmac: patches and grit
-      frag: 'float grit = texture2D(uNoise, vW.xz * 0.5).r, worn = texture2D(uNoise, vW.xz * 0.09).g; diffuseColor.rgb *= 0.62 + 0.45 * worn + 0.35 * grit; mirror = uWet * (0.35 + 0.65 * smoothstep(0.42, 0.6, texture2D(uNoise, vW.xz * 0.13).b));',
+      vertHead: 'attribute float surf; varying float vKind;', vert: 'vKind = surf;', fragHead: 'varying float vKind;',
+      // Worn tarmac, laid paving and mown lawns
+      frag: /* glsl */ `
+        float worn = texture2D(uNoise, vW.xz * 0.09).g, oil = texture2D(uNoise, vW.xz * 0.21).r;
+        bool lawn = diffuseColor.g > diffuseColor.r * 1.15 && diffuseColor.g > diffuseColor.b * 1.5;
+        diffuseColor.rgb *= 0.7 + 0.45 * worn;
+        rough = lawn ? 0.95 : 0.8 - 0.35 * smoothstep(0.55, 0.75, oil);
+        #ifdef FINE
+          vec2 t = skin(lawn ? 7.0 : vKind, lawn ? 1.4 : vKind == 2.0 ? 2.0 : 1.6, lawn ? 0.9 : 0.6, vW, face, bent);
+          diffuseColor.rgb *= mix(t.x, 1.0, uFlat);
+        #endif
+        if (!lawn) mirror = uWet * (0.35 + 0.65 * smoothstep(0.42, 0.6, texture2D(uNoise, vW.xz * 0.13).b));
+        rough = mix(rough, 0.1, mirror);`,
     }));
     this.roads.receiveShadow = true;
     this.zones = new THREE.Mesh(new THREE.BufferGeometry(), dress(new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true, opacity: 0.42, depthWrite: false }), { key: 'zone' }));
@@ -180,7 +221,8 @@ export class Buildings {
       for (let k = 0; k < 44; k++) {
         const a = hash01(k + n * 100) * 6.28, r = 5 + hash01(k * 3 + n * 50) * 13;
         const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
-        if (sim.terrain[idx(px | 0, pz | 0)] > T.Forest) continue;
+        const i = idx(px | 0, pz | 0);
+        if (sim.terrain[i] > T.Forest || sim.at[i] || sim.road[i]) continue;
         this.batches.spire.add(place(px, 0, pz, a * 5, 0.6 + hash01(k * 7) * 1.7), this.white, 1);
       }
     }
@@ -309,6 +351,15 @@ export class Buildings {
           flat(road, x + (w ? 0 : k), z + k, x + 1 - (e ? 0 : k), z + 1 - k, y + 0.006, C.road);
           if (n || s) flat(road, x + k, z + (n ? 0 : k), x + 1 - k, z + 1 - (s ? 0 : k), y + 0.007, C.road);
           const crossing = +w + +e + +n + +s > 2;
+          // Zebra stripes where a street meets a junction
+          const busy = (a: number, b: number) => has(a, b) && +has(a - 1, b) + +has(a + 1, b) + +has(a, b - 1) + +has(a, b + 1) > 2;
+          if (!crossing && !wet) for (let q = 0; q < 5; q++) {
+            const o = 0.2 + q * 0.13;
+            if (busy(x + 1, z)) flat(road, x + 0.84, z + o, x + 0.98, z + o + 0.07, y + 0.0165, C.dash);
+            if (busy(x - 1, z)) flat(road, x + 0.02, z + o, x + 0.16, z + o + 0.07, y + 0.0165, C.dash);
+            if (busy(x, z + 1)) flat(road, x + o, z + 0.84, x + o + 0.07, z + 0.98, y + 0.0165, C.dash);
+            if (busy(x, z - 1)) flat(road, x + o, z + 0.02, x + o + 0.07, z + 0.16, y + 0.0165, C.dash);
+          }
           if (big) {
             if (!crossing && (w || e) && !n && !s) flat(road, x, z + 0.46, x + 1, z + 0.54, y + 0.016, C.grassDark);
             if (!crossing && (n || s) && !w && !e) flat(road, x + 0.46, z, x + 0.54, z + 1, y + 0.016, C.grassDark);

@@ -29,7 +29,7 @@ export class Ground {
   constructor(private sim: Sim) {
     env.uSplat.value = this.splat;
     const geo = this.makeLand();
-    this.land = new THREE.Mesh(geo, dress(new THREE.MeshLambertMaterial({ flatShading: true }), {
+    this.land = new THREE.Mesh(geo, dress(new THREE.MeshStandardMaterial(), {
       key: 'land',
       frag: /* glsl */ `
         vec2 g = vW.xz;
@@ -38,7 +38,6 @@ export class Ground {
         // Smooth styles keep the big patches and drop the grit.
         fine = mix(fine, vec4(0.5), uFlat);
         mid = mix(mid, vec4(0.5), uFlat * 0.6);
-        vec3 face = normalize(cross(dFdx(vW), dFdy(vW)));
         float up = abs(face.y);
         vec3 grass = mix(vec3(0.13, 0.25, 0.05), vec3(0.3, 0.4, 0.09), smoothstep(0.25, 0.75, broad.r + (mid.r - 0.5) * 0.5));
         grass = mix(grass, vec3(0.46, 0.4, 0.15), smoothstep(0.56, 0.8, broad.g + (mid.b - 0.5) * 0.35) * 0.75);
@@ -61,10 +60,33 @@ export class Ground {
         float vein = pow(1.0 - abs(mid.g * 2.0 - 1.0), 14.0) + pow(1.0 - abs(texture2D(uNoise, g * 0.13).r * 2.0 - 1.0), 18.0) * 0.6;
         float beat = 0.55 + 0.45 * sin(uTime * 1.7 - length(g - floor(g / ${SECTOR}.0) * ${SECTOR}.0 - ${SECTOR / 2}.0) * 0.45);
         // Puddles gather in the hollows of open ground.
-        mirror = uWet * 0.85 * smoothstep(0.6, 0.68, texture2D(uNoise, g * 0.09).a + (fine.r - 0.5) * 0.06) * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.1, 0.4, sp.r)) * smoothstep(-0.1, 0.0, vW.y);
+        mirror = uWet * 0.85 * smoothstep(0.64, 0.7, texture2D(uNoise, g * 0.09).a + (fine.r - 0.5) * 0.06) * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.1, 0.4, sp.r)) * smoothstep(-0.1, 0.0, vW.y);
         totalEmissiveRadiance += vec3(1.0, 0.1, 0.42) * vein * sick * beat * (0.3 + uNight * 0.75);
         // Dry yellow patches would turn acid once a smooth style brightens them, so nudge those to a clean green.
         c = mix(c, vec3(0.2, 0.36, 0.1) * (0.75 + 0.5 * broad.r), uFlat * 0.75 * (1.0 - rock) * (1.0 - sick) * (1.0 - smoothstep(0.25, 0.6, sp.g)) * smoothstep(-0.1, 0.0, vW.y));
+        #ifdef FINE
+          vec2 t = skin(7.0, 0.62, 0.9, vW, vec3(0.0, 1.0, 0.0), bent);
+          float grain = t.x;
+          if (rock > 0.01) {
+            vec3 crag = face;
+            vec2 k = wrap(8.0, 0.33, 1.5, vW, face, crag), k2 = wrap(8.0, 1.1, 0.7, vW, face, crag);
+            bent = mix(bent, crag, rock * (1.0 - snow * 0.6));
+            grain = mix(grain, mix(k.x * k2.x * 1.1, 1.0, snow * 0.8), rock);
+          }
+          if (sick > 0.02) {
+            vec3 hide = face;
+            vec2 k = skin(9.0, 0.45, 1.4, vW, vec3(0.0, 1.0, 0.0), hide);
+            bent = mix(bent, hide, sick);
+            grain = mix(grain, k.x, sick);
+          }
+          c *= mix(grain, 1.0, uFlat);
+        #endif
+        rough = mix(mix(0.96, 0.82, rock), 0.45, sick);
+        rough = mix(rough, 0.5, snow * rock);
+        // Wet sand by the water's edge
+        rough = mix(rough, 0.25, smoothstep(0.02, -0.12, vW.y));
+        rough = mix(rough, 0.06, mirror);
+        bent = mix(bent, face, smoothstep(0.0, 0.3, mirror));
         diffuseColor.rgb = c;`,
     }));
     this.land.receiveShadow = true;
@@ -151,7 +173,7 @@ export class Ground {
     // The map sits on a slab, so its edge looks deliberate.
     const slab = new THREE.Mesh(
       new THREE.BoxGeometry(N, 5, N).translate(N / 2, -3.3, N / 2),
-      dress(new THREE.MeshLambertMaterial({ color: 0x6b5844 }), {
+      dress(new THREE.MeshStandardMaterial({ color: 0x6b5844 }), {
         key: 'slab',
         frag: 'float bed = texture2D(uNoise, vec2((vW.x + vW.z) * 0.02, vW.y * 0.35)).r; diffuseColor.rgb *= 0.35 + bed * 1.1;',
       }),
@@ -203,7 +225,13 @@ export class Ground {
         else if (ford === n) h[z * W + x] = -0.12;
       }
     const shift = this.smoothShore(W);
-    const pos = new Float32Array(TILES * 18);
+    // Smooth slopes: the rock texture supplies the rough edges.
+    const lean = (x: number, z: number) => {
+      const at = (a: number, b: number) => h[Math.min(N, Math.max(0, b)) * W + Math.min(N, Math.max(0, a))];
+      const nx = (at(x - 1, z) - at(x + 1, z)) / 2, nz = (at(x, z - 1) - at(x, z + 1)) / 2, l = Math.hypot(nx, 1, nz);
+      return [nx / l, 1 / l, nz / l];
+    };
+    const pos = new Float32Array(TILES * 18), nor = new Float32Array(TILES * 18);
     let p = 0;
     for (let z = 0; z < N; z++)
       for (let x = 0; x < N; x++) {
@@ -214,13 +242,14 @@ export class Ground {
           : [[x, a, z], [x, d, z + 1], [x + 1, b, z], [x + 1, b, z], [x, d, z + 1], [x + 1, e, z + 1]];
         for (let v = 0; v < 6; v++) {
           const [px, py, pz] = tris[v], c = (pz * W + px) * 2;
+          nor.set(lean(px, pz), p);
           pos[p] = px + shift[c]; pos[p + 1] = py; pos[p + 2] = pz + shift[c + 1];
           p += 3;
         }
       }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.computeVertexNormals();
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     return geo;
   }
 

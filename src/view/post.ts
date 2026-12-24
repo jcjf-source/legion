@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { env } from './env';
+import { GLSL, env } from './env';
+import { N } from '../sim/config';
 import type { Style } from './style';
 
 const VERT = 'varying vec2 vUv; void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }';
@@ -76,10 +77,43 @@ export class Post {
       float k = m * (0.72 + 0.28 * pow(1.0 - max(dot(-eye, n), 0.0), 3.0));
       gl_FragColor = vec4(c * k, k);
     }`, { tex: { value: null }, img: { value: null }, depth: { value: null }, uNoise: env.uNoise, uClip: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uInv: { value: new THREE.Matrix4() }, uSkyCol: env.uSkyCol, uFogCol: env.uFogCol, uTime: env.uTime, uRain: env.uRain, uNight: env.uNight });
+  /** Light in the air: walks each line of sight through the haze near the ground, gathering sun that gets past roofs and clouds, and the glow of lamps and blasts. */
+  private air = this.pass(`precision highp sampler2DShadow; ${GLSL}
+    uniform sampler2D depth; uniform sampler2DShadow uShadow; uniform vec2 uClip, uTan; uniform mat4 uInv, uSunView; uniform vec3 uEye; uniform float uDense, uSteps, uShade; varying vec2 vUv;
+    const float TOP = 8.0;
+    void main() {
+      float d = texture2D(depth, vUv).r, far = uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x));
+      vec3 end = (uInv * vec4(vec3((vUv * 2.0 - 1.0) * uTan, -1.0) * far, 1.0)).xyz, ray = end - uEye;
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      if (end.y > TOP) return;
+      float from = uEye.y > TOP ? (uEye.y - TOP) / (uEye.y - end.y) : 0.0;
+      // The sea of cloud under the map has no lit haze of its own.
+      if (end.y < -4.0) return;
+      vec3 a = uEye + ray * from, leg = (end - a) / uSteps;
+      float len = length(leg), turn = fract(52.98 * fract(dot(mod(gl_FragCoord.xy, 4.0), vec2(0.0671, 0.00584) * 7.0)));
+      float toSun = dot(normalize(ray), uSunDir), lobe = 0.45 + 0.75 * pow(max(toSun * 0.5 + 0.5, 0.0), 3.0);
+      vec2 slope = uSunDir.xz / max(uSunDir.y, 0.2);
+      vec3 sum = vec3(0.0); float clear = 1.0;
+      for (int i = 0; i < 16; i++) {
+        if (float(i) >= uSteps) break;
+        vec3 p = a + leg * (float(i) + turn);
+        vec3 s = (uSunView * vec4(p, 1.0)).xyz;
+        float lit = 1.0;
+        if (s.x > 0.0 && s.x < 1.0 && s.y > 0.0 && s.y < 1.0) lit = mix(1.0, texture(uShadow, vec3(s.xy, s.z - 0.0006)), uShade);
+        lit *= cloudShade(p.xz - slope * p.y);
+        float puff = texture2D(uNoise, p.xz * 0.028 + vec2(uTime * 0.004, p.y * 0.03)).r * 1.3 + 0.2;
+        float thick = uDense * exp(-max(p.y, 0.0) * 0.3) * puff * len;
+        vec3 glow = texture2D(uLight, p.xz / ${N}.0).rgb * exp(-max(p.y, 0.0) * 0.8);
+        sum += clear * thick * (uSunCol * lit * lobe * 2.0 + uSkyCol * 0.16 + glow * 1.5);
+        clear *= exp(-thick);
+      }
+      gl_FragColor = vec4(min(sum, vec3(6.0)), clear);
+    }`, { ...env, depth: { value: null }, uShadow: { value: null }, uClip: { value: new THREE.Vector2() }, uTan: { value: new THREE.Vector2() }, uInv: { value: new THREE.Matrix4() }, uSunView: { value: new THREE.Matrix4() }, uEye: { value: new THREE.Vector3() }, uDense: { value: 0 }, uSteps: { value: 14 }, uShade: { value: 1 } });
+  private haze!: THREE.WebGLRenderTarget;
   private shine!: THREE.WebGLRenderTarget;
   private ao!: THREE.WebGLRenderTarget;
   private dpr = 1;
-  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook, shine; uniform float uShine, uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
+  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook, shine, air; uniform float uAir, uShine, uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
     float far(vec2 p) { float d = texture2D(depth, p).r; return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
     vec3 film(vec3 x) {
       // Narkowicz fit of the ACES curve
@@ -98,6 +132,17 @@ export class Post {
         for (int i = 0; i < 4; i++) s += texture2D(shine, vUv + uHalf * vec2(i % 2 == 0 ? 0.5 : -0.5, float(i) * 1.5 - 2.25));
         s *= 0.25;
         c = c * (1.0 - s.a * 0.55) + s.rgb;
+      }
+      if (uAir > 0.0) {
+        // Soften the coarse picture, but only between points at about the same distance, so edges stay clean.
+        float here = far(vUv), all = 0.001; vec4 v = vec4(0.0);
+        for (int i = 0; i < 4; i++) {
+          vec2 at = vUv + uHalf * vec2(i % 2 == 0 ? 1.0 : -1.0, i < 2 ? 1.0 : -1.0);
+          float k = 1.0 / (0.02 + abs(far(at) - here) / here);
+          v += texture2D(air, at) * k; all += k;
+        }
+        v /= all;
+        c = c * v.a + v.rgb;
       }
       float ink = 0.0;
       if (uInk > 0.0) {
@@ -134,7 +179,7 @@ export class Post {
       gl_FragColor = vec4(c, 1.0);
     }`, {
     tex: { value: null }, soft: { value: null }, glow: { value: null }, uExposure: { value: 1 }, uGlow: { value: 0.5 },
-    depth: { value: null }, nook: { value: null }, shine: { value: null }, uShine: { value: 0 }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
+    depth: { value: null }, nook: { value: null }, shine: { value: null }, air: { value: null }, uAir: { value: 0 }, uShine: { value: 0 }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
     uClip: { value: new THREE.Vector2() }, uPx: { value: new THREE.Vector2() }, uHalf: { value: new THREE.Vector2() }, uShade: { value: new THREE.Vector3() }, uLight: { value: new THREE.Vector3(1, 1, 1) },
     uFocus: { value: 0 }, uSeed: { value: 0 }, uLift: { value: new THREE.Color() },
   });
@@ -154,11 +199,12 @@ export class Post {
   resize(w: number, h: number, samples: number, dpr: number) {
     this.dpr = dpr;
     this.hdr?.depthTexture?.dispose();
-    for (const t of [this.hdr, this.ao, this.shine, ...this.down, ...this.up]) t?.dispose();
+    for (const t of [this.hdr, this.ao, this.haze, this.shine, ...this.down, ...this.up]) t?.dispose();
     this.hdr = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples });
     this.hdr.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     this.ao = new THREE.WebGLRenderTarget(Math.max(2, w >> 1), Math.max(2, h >> 1), { depthBuffer: false });
     this.shine = new THREE.WebGLRenderTarget(this.ao.width, this.ao.height, { type: THREE.HalfFloatType, depthBuffer: false });
+    this.haze = new THREE.WebGLRenderTarget(this.ao.width, this.ao.height, { type: THREE.HalfFloatType, depthBuffer: false });
     this.down = [];
     this.up = [];
     for (let i = 0; i < LEVELS; i++) {
@@ -176,7 +222,7 @@ export class Post {
     r.render(this.scene, this.cam);
   }
 
-  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.PerspectiveCamera, o: { exposure: number; lift: THREE.Color; focus: number; glow: number; nook: number; ink: number; mirror: boolean; reach: number; style: Style }) {
+  render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.PerspectiveCamera, o: { exposure: number; lift: THREE.Color; focus: number; glow: number; nook: number; ink: number; mirror: boolean; reach: number; air: number; steps: number; sun: THREE.DirectionalLight; style: Style }) {
     r.setRenderTarget(this.hdr);
     r.render(scene, cam);
     const scene3d = { ...r.info.render };
@@ -221,6 +267,24 @@ export class Post {
       w.uInv.value.copy(cam.matrixWorld);
       this.blit(r, this.wet, this.shine);
       f.shine.value = this.shine.texture;
+      f.uHalf.value.set(1 / this.ao.width, 1 / this.ao.height);
+    }
+    const shadow = o.sun.shadow, map = shadow.map?.depthTexture;
+    f.uAir.value = o.air > 0.0005 && map ? 1 : 0;
+    if (f.uAir.value) {
+      const a = this.air.uniforms, tan = Math.tan((cam.fov * Math.PI) / 360);
+      a.depth.value = this.hdr.depthTexture;
+      a.uShadow.value = map;
+      a.uSunView.value.copy(shadow.matrix);
+      a.uShade.value = shadow.intensity;
+      a.uClip.value.set(cam.near, cam.far);
+      a.uTan.value.set(tan * cam.aspect, tan);
+      a.uInv.value.copy(cam.matrixWorld);
+      a.uEye.value.setFromMatrixPosition(cam.matrixWorld);
+      a.uDense.value = o.air;
+      a.uSteps.value = o.steps;
+      this.blit(r, this.air, this.haze);
+      f.air.value = this.haze.texture;
       f.uHalf.value.set(1 / this.ao.width, 1 / this.ao.height);
     }
     f.depth.value = this.hdr.depthTexture;

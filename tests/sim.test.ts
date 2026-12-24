@@ -1,9 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { AVENUE_COST, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, idx, sectorCentre } from '../src/sim/config';
+import { AVENUE_COST, BREAKOUT, CLAIM_EVERY, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
 import { Sim } from '../src/sim/sim';
 import { build, play, run } from './bot';
 
+/** A town far enough into the campaign that everything is unlocked. */
+const late = () => { const g = new Sim(7); g.siege = 40; return g; };
 const [hx, hz] = sectorCentre(HOME_SECTOR);
 const find = (g: Sim, kind: string) => g.structs.filter((s) => s?.kind === kind).map((s) => s!);
 
@@ -34,7 +36,7 @@ describe('building', () => {
   });
 
   test('unclaimed land is refused until an outpost claims it', () => {
-    const g = new Sim(7);
+    const g = late();
     const [x, z] = sectorCentre(HOME_SECTOR - 1);
     expect(build(g, 'road', x + 4, z)).toContain('Claim');
     expect(g.claim(HOME_SECTOR - 1)).toBe('');
@@ -94,7 +96,7 @@ describe('the horde', () => {
   });
 
   test('stopping it with walls teaches it to climb, and climbers cross the wall', () => {
-    const g = new Sim(7), r = 14;
+    const g = late(), r = 14;
     g.money = 1e6;
     build(g, 'wall', hx - r, hz - r, hx + r, hz - r);
     build(g, 'wall', hx + r, hz - r, hx + r, hz + r);
@@ -141,11 +143,11 @@ test('a sensible player survives the first three sieges', { timeout: 60000 }, ()
 });
 
 /** A town with one long street and all the money it needs. */
-const rich = () => { const g = new Sim(7); g.money = 1e6; return g; };
+const rich = () => { const g = late(); g.money = 1e6; return g; };
 
 describe('traffic and ammo', () => {
   test('an avenue replaces a road for the difference in price, and undo puts the road back', () => {
-    const g = new Sim(7), i = idx(hx + 8, hz + 2), before = g.money;
+    const g = late(), i = idx(hx + 8, hz + 2), before = g.money;
     expect(build(g, 'avenue', hx + 8, hz + 2)).toBe('');
     expect(before - g.money).toBe(AVENUE_COST - ROAD_COST);
     expect(g.road[i]).toBe(2);
@@ -214,22 +216,49 @@ describe('research, upgrades and the strike', () => {
     expect(find(copy, 'gun')[0].max).toBeCloseTo(gun.max);
   });
 
-  test('surviving every strike kills the hive and ends the sieges', () => {
-    const g = rich();
+  test('breaking every heart kills the hive and ends the sieges', () => {
+    const g = rich(), [mx, mz] = sectorCentre(HIVE_SECTOR);
     g.techs.add('expedition');
-    expect(g.strike()).toContain('Hold');
+    expect(g.march()).toContain('Hold');
     expect(g.claim(HOME_SECTOR + 1)).toBe('');
+    expect(build(g, 'road', mx - 10, mz)).toContain('Claim');
+    expect(g.march()).toBe('');
+    expect(build(g, 'road', mx - 2, mz)).toContain('heart');
+    // Any dry spot in range of the heart will do, with a turbine beside it.
+    const dry = (x: number, z: number) => g.terrain[idx(x, z)] <= 1;
+    let done = false;
+    for (let x = mx - 14; x < mx + 14 && !done; x++) for (let z = mz + 7; z < mz + 14 && !done; z++)
+      if (dry(x, z) && dry(x + 1, z) && dry(x + 2, z))
+        done = !build(g, 'road', x, z) && !build(g, 'turbine', x + 1, z) && !build(g, 'mortar', x + 2, z);
+    expect(done).toBe(true);
+    const mortar = find(g, 'mortar')[0];
+    expect(mortar.power).toBeGreaterThan(0);
     for (let n = 0; n < HIVE_HEARTS; n++) {
-      g.money = 1e6;
-      expect(g.strike()).toBe('');
+      expect(g.hive.hearts).toBe(HIVE_HEARTS - n);
+      g.nextSiege = g.time + 1e6;
+      g.hive.heart = 1;
+      for (let k = 0; k < 4000 && g.hive.hearts === HIVE_HEARTS - n; k++) { mortar.ammo = 1; g.tick(); }
+      expect(g.attacking).toBe(n < HIVE_HEARTS - 1);
       // The fighting is covered above; here the horde simply dies.
-      for (let k = 0; k < 4000 && g.attacking; k++) { g.tick(); g.chp.fill(0); }
+      for (let k = 0; k < 6000 && g.attacking; k++) { g.tick(); g.chp.fill(0); }
     }
     expect(g.won).toBe(true);
     expect(g.nests()).toHaveLength(0);
     run(g, 400);
     expect(g.attacking).toBe(false);
     expect(Sim.load(g.save()).won).toBe(true);
+  });
+
+  test('the city is confined at first, then may spread a little at a time', () => {
+    const g = new Sim(7);
+    g.money = 1e6;
+    expect(g.claim(HOME_SECTOR - 1)).toContain(`${BREAKOUT}`);
+    expect(build(g, 'mortar', hx + 6, hz + 4)).toContain('Opens after');
+    g.siege = BREAKOUT;
+    expect(g.claim(HOME_SECTOR - 1)).toBe('');
+    expect(g.claim(HOME_SECTOR + 1)).toContain('next outpost');
+    g.siege += CLAIM_EVERY;
+    expect(g.claim(HOME_SECTOR + 1)).toBe('');
   });
 
   test('saves from the first version still load', () => {

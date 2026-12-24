@@ -4,7 +4,7 @@ import type { Plan, Sim } from '../sim/sim';
 import { Buildings } from './buildings';
 import { Rig, smooth } from './camera';
 import { Effects } from './effects';
-import { env } from './env';
+import { env, setFine } from './env';
 import { Shape } from './geometry';
 import { Ground, type Overlay } from './ground';
 import { Grass } from './grass';
@@ -17,11 +17,11 @@ import { STYLES, applyStyle, type StyleId } from './style';
 
 export type Quality = 'high' | 'medium' | 'low';
 const GRAPHICS = 'legion-graphics', STYLE = 'legion-style';
-interface Tier { ratio: number; samples: number; grass: number; shadow: number; nook: number; mirror: boolean; rain: number; mist: number }
+interface Tier { ratio: number; samples: number; grass: number; shadow: number; nook: number; mirror: boolean; rain: number; mist: number; air: number; fine: boolean }
 const TIERS: Record<Quality, Tier> = {
-  high: { ratio: 2, samples: 4, grass: 1, shadow: 2048, nook: 0.85, mirror: true, rain: 1, mist: 2 },
-  medium: { ratio: 1.4, samples: 2, grass: 0.5, shadow: 1024, nook: 0.85, mirror: true, rain: 0.7, mist: 1 },
-  low: { ratio: 1, samples: 0, grass: 0, shadow: 1024, nook: 0, mirror: false, rain: 0.4, mist: 0 },
+  high: { ratio: 2, samples: 4, grass: 1, shadow: 2048, nook: 0.85, mirror: true, rain: 1, mist: 0, air: 14, fine: true },
+  medium: { ratio: 1.3, samples: 2, grass: 0.5, shadow: 1024, nook: 0.85, mirror: true, rain: 0.7, mist: 0, air: 8, fine: true },
+  low: { ratio: 1, samples: 0, grass: 0, shadow: 1024, nook: 0, mirror: false, rain: 0.4, mist: 0, air: 0, fine: false },
 };
 
 /** Everything that is drawn. It reads the simulation and never changes it. */
@@ -100,6 +100,7 @@ export class World {
     this.recallQuality();
     applyStyle(STYLES[this.style]);
     this.sun.shadow.mapSize.setScalar(TIERS[this.quality].shadow);
+    setFine(TIERS[this.quality].fine);
     this.setSim(sim);
     this.resize();
   }
@@ -136,6 +137,7 @@ export class World {
   setQuality(q: Quality) {
     if (q === this.quality) return;
     this.quality = q;
+    setFine(TIERS[q].fine);
     this.sun.shadow.mapSize.setScalar(TIERS[q].shadow);
     this.sun.shadow.map?.dispose();
     this.sun.shadow.map = null;
@@ -266,8 +268,8 @@ export class World {
     // Creatures grow a little with distance so the front line stays readable at district zoom.
     const h = this.horde.uniforms;
     h.uWalk.value += game;
-    this.horde.setFar(span > 38 || this.quality === 'low');
-    this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99);
+    this.horde.setFar(span > 30 || this.quality === 'low');
+    this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, eye);
 
     this.effects.play(sim.events, span < 60, eye);
     this.effects.update(game, span < 75, eye);
@@ -307,6 +309,7 @@ export class World {
     this.renderer.info.reset();
     this.stats = this.post.render(this.renderer, this.scene, rig.cam, {
       exposure: this.sky.exposure * (1 + (style.night - 1) * env.uNight.value), lift: this.sky.lift,
+      air: TIERS[this.quality].air ? this.weather.air * style.air * (1 - smooth(55, 100, span)) : 0, steps: TIERS[this.quality].air, sun: this.sun,
       style, mirror: TIERS[this.quality].mirror && span < 75, reach: 0.35 + rig.dist * 0.012, ink: 1 - 0.75 * smooth(45, 100, span), nook: TIERS[this.quality].nook * (1 - smooth(70, 105, span)),
       focus: this.quality === 'low' ? 0 : 0.85 * (1 - smooth(70, 105, span)), glow: 0.34 + env.uNight.value * 0.2,
     });

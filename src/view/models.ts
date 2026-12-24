@@ -30,6 +30,10 @@ function house(n: number): Shape {
   s.box(0, 0, 0, w + 0.06, 0.05, d + 0.06, 0x8d887d);
   s.box(0, 0.05, 0, w, h, d, wall).windows(0, 0.15, 0, w, d, 2, h > 0.4 ? 2 : 1, 0.19, 0.105);
   s.roof(0, h + 0.05, 0, w + 0.14, 0.24 + r(4) * 0.1, d + 0.16, roof, wall);
+  s.box(0, h + 0.035, d / 2 + 0.085, w + 0.14, 0.02, 0.02, 0xeeeeee).box(0, h + 0.035, -d / 2 - 0.085, w + 0.14, 0.02, 0.02, 0xeeeeee);
+  if (r(7) < 0.55) s.box(-w * 0.2, h + 0.1, d * 0.3, 0.14, 0.13, 0.14, wall).roof2(-w * 0.2, h + 0.23, d * 0.3, 0.19, 0.08, 0.2, roof, wall).box(-w * 0.2, h + 0.125, d * 0.3 + 0.075, 0.08, 0.08, 0.01, 0x25404e, 0x25404e, 0.7);
+  s.box(0, 0.005, 0.38, 0.12, 0.012, 0.2, 0xa8a090);
+  for (let k = 0; k < 7; k++) s.box(-0.39 + k * 0.045 + (k > 3 ? 0.45 : 0), 0, 0.46, 0.012, 0.1, 0.012, 0xeeeeee);
   s.box(w * 0.28, h + 0.12, -d * 0.2, 0.08, 0.28, 0.08, C.brick, C.coal);
   // Porch or side wing
   if (r(5) < 0.5) s.box(0, 0.05, d / 2 + 0.05, 0.2, 0.03, 0.12, 0xb7a68a).box(0, 0.27, d / 2 + 0.06, 0.24, 0.03, 0.16, roof).box(0, 0.05, d / 2 + 0.005, 0.1, 0.2, 0.02, 0x5b3a28);
@@ -52,6 +56,9 @@ function flats(n: number): Shape {
   s.box(0, h + 0.1, 0, w + 0.06, 0.05, d + 0.06, C.stone, 0x5d5a55);
   if (r(5) < 0.5) s.roof(0, h + 0.15, 0, w + 0.02, 0.24, d + 0.02, pick([0x9c3f2c, 0x4d565c], n), wall);
   else s.box(0.14, h + 0.15, -0.08, 0.2, 0.16, 0.2, C.stoneDark).prism(-0.2, h + 0.15, 0.1, 0.09, 0.09, 0.2, 7, 0x7a5434).blob(-0.02, h + 0.2, 0.16, 0.08, 0.8, 0x5a8c3c, n, 0);
+  // Rain pipes, window boxes and a string course
+  for (const a of [-1, 1]) s.box((a * w) / 2 - a * 0.03, 0.1, d / 2 + 0.012, 0.018, h, 0.018, 0x4b5458);
+  s.box(0, 0.1 + step - 0.045, 0, w + 0.03, 0.03, d + 0.03, C.stone).prism(w * 0.3, h + 0.15, d * 0.25, 0.03, 0.03, 0.12, 6, C.steel, C.coal);
   s.box(0, 0.1, d / 2 + 0.03, 0.16, 0.2, 0.05, 0x2d3a40).box(0, 0.31, d / 2 + 0.06, 0.24, 0.02, 0.1, 0xffc46b, 0x555555, NEON);
   return s;
 }
@@ -70,6 +77,9 @@ function tower(n: number): Shape {
     left -= f;
     size *= 0.78;
   }
+  // Plant on the roof: cooling units, tank and ducts
+  s.box(size * 0.2, y, size * 0.35, 0.09, 0.07, 0.07, C.steel, C.coal).box(-size * 0.25, y, -size * 0.36, 0.12, 0.08, 0.06, C.steel, C.coal).box(-size * 0.36, y, size * 0.2, 0.05, 0.05, 0.16, 0x4b5458);
+  s.box(0, 0.3, 0.45, 0.3, 0.03, 0.1, trim).box(0, 0.02, 0.442, 0.2, 0.25, 0.01, 0x25404e, 0x25404e, 1.3);
   s.box(0, y, 0, size * 0.8, 0.18, size * 0.8, C.stoneDark).prism(0.05, y + 0.18, 0, 0.02, 0.008, 0.6, 4, C.steel);
   s.box(0.05, y + 0.78, 0, 0.05, 0.05, 0.05, 0xff3b30, 0xff3b30, NEON);
   s.blob(0.33, 0.42, 0.33, 0.09, 0.8, 0x5a8c3c, n, 0).blob(-0.34, 0.42, 0.3, 0.08, 0.8, 0x6d9a45, n + 1, 0);
@@ -102,6 +112,9 @@ function store(n: number): Shape {
   s.box(0, 0.4, 0, 0.78, h - 0.4, 0.72, wall, 0x67645e).windows(0, 0.47, 0, 0.78, 0.72, 4, floors, 0.28, 0.135);
   s.box(0, 0.33, 0.44, 0.84, 0.05, 0.05, sign, sign, NEON);
   s.box(0.41, 0.55, 0.3, 0.05, Math.min(0.7, h - 0.6), 0.16, sign, sign, NEON);
+  for (const a of [-1, 1]) s.box(a * 0.39, 0.4, 0.36, 0.035, h - 0.36, 0.035, C.stone).box(a * 0.39, 0.4, -0.36, 0.035, h - 0.36, 0.035, C.stone);
+  s.box(0, h, 0.35, 0.8, 0.06, 0.03, C.stone).box(0, h, -0.35, 0.8, 0.06, 0.03, C.stone).box(0.385, h, 0, 0.03, 0.06, 0.72, C.stone).box(-0.385, h, 0, 0.03, 0.06, 0.72, C.stone);
+  s.prism(0.24, h, 0.2, 0.07, 0.07, 0.1, 8, C.steel, C.coal).box(0.02, h + 0.02, 0.22, 0.3, 0.035, 0.035, 0x4b5458);
   return s.box(-0.15, h, 0, 0.26, 0.14, 0.3, C.steel, C.steelDark).box(0.22, h, -0.15, 0.14, 0.1, 0.14, C.steelDark);
 }
 
@@ -147,6 +160,9 @@ function works(n: number, level: number): Shape {
   for (let k = 0; k < pipes; k++) stack(s, 0.38 - k * 0.05, -0.36 + k * 0.27, 0.75 + level * 0.36 + r(k + 9) * 0.3, 0.075 + level * 0.008);
   if (level > 1) s.prism(-0.33, 0, -0.4, 0.13, 0.13, 0.35 + level * 0.16, 10, C.mustard, 0xc6b27a).box(0.1, h * 0.7, -0.4, 0.6, 0.05, 0.05, C.steel);
   if (level > 2) s.box(0.36, 0.7, 0.38, 0.14, 0.05, 0.14, C.steelDark).prism(0.36, 0, 0.38, 0.09, 0.09, 0.7, 8, C.white);
+  // Ducts, a loading dock with crates, and drums in the yard
+  s.box(-0.06 + w / 2 + 0.02, h * 0.55, 0.2, 0.05, 0.05, 0.4, C.steel).prism(-0.36, 0, 0.3, 0.035, 0.035, 0.09, 7, 0x2f8f8a).prism(-0.41, 0, 0.36, 0.035, 0.035, 0.09, 7, 0xc97a35);
+  s.box(0.24, 0, 0.44, 0.1, 0.09, 0.08, 0x8f6540).box(0.25, 0.09, 0.44, 0.07, 0.06, 0.06, 0x7a5434);
   return s.box(-0.06, 0, 0.435, 0.22, 0.24, 0.02, 0x3a4348).box(-0.06, 0.28, 0.45, 0.06, 0.04, 0.04, 0xffa040, 0xffa040, NEON);
 }
 
@@ -226,6 +242,8 @@ export function makeModels(): Models {
     .prism(0, 1.25, 0, 0.2, 0.2, 0.04, 8, C.coal).build();
   m.gunhead = new Shape().box(0, 1.28, -0.06, 0.36, 0.22, 0.44, C.teal, 0x23706b).box(0, 1.5, -0.1, 0.2, 0.08, 0.26, 0x23706b).box(0.23, 1.3, -0.08, 0.1, 0.18, 0.26, C.mustard).box(-0.23, 1.3, -0.08, 0.1, 0.18, 0.26, C.steelDark)
     .box(-0.09, 1.36, 0.42, 0.055, 0.055, 0.56, C.coal).box(0.09, 1.36, 0.42, 0.055, 0.055, 0.56, C.coal).box(-0.09, 1.345, 0.68, 0.085, 0.085, 0.1, C.steelDark).box(0.09, 1.345, 0.68, 0.085, 0.085, 0.1, C.steelDark)
+    .prism(0.2, 1.42, 0.2, 0.05, 0.05, 0.1, 8, C.mustard).box(0, 1.33, 0.2, 0.3, 0.12, 0.1, 0x59656a).box(0.25, 1.5, -0.12, 0.05, 0.05, 0.2, C.coal).prism(-0.14, 1.5, -0.2, 0.012, 0.006, 0.4, 4, C.coal)
+    .box(-0.09, 1.35, 0.35, 0.08, 0.08, 0.05, C.steel).box(0.09, 1.35, 0.35, 0.08, 0.08, 0.05, C.steel).box(-0.09, 1.35, 0.48, 0.08, 0.08, 0.05, C.steel).box(0.09, 1.35, 0.48, 0.08, 0.08, 0.05, C.steel)
     .box(0, 1.6, 0.02, 0.1, 0.08, 0.1, C.coal).box(0, 1.605, 0.075, 0.08, 0.06, 0.02, 0xdff2ff, 0xdff2ff, -4).build();
   const arc = new Shape().prism(0, 0, 0, 0.5, 0.42, 0.18, 6, 0x6f6a62, 0x8b8579).prism(0, 0.18, 0, 0.36, 0.2, 0.3, 6, C.steelDark).prism(0, 0.45, 0, 0.11, 0.08, 1.15, 8, 0x2f383c);
   for (let k = 0; k < 6; k++) arc.prism(0, 0.55 + k * 0.15, 0, 0.27 - k * 0.022, 0.27 - k * 0.022, 0.05, 10, 0xc97a35, 0xe0a052);
@@ -255,10 +273,12 @@ export function makeModels(): Models {
     .prism(0.28, 0, 0.12, 0.15, 0, 0.8, 5, 0x4a1c40).blob(-0.24, 0.08, 0.1, 0.15, 0.8, 0x54203f, 3, 0).build();
 
   // Trees, each with a plain cousin for the far view
-  m.pine = new Shape().prism(0, 0, 0, 0.06, 0.04, 0.3, 5, 0x5b3d2a).prism(0, 0.18, 0, 0.4, 0.1, 0.42, 7, 0x2f5a33).prism(0, 0.45, 0, 0.32, 0.07, 0.4, 7, 0x38683a)
-    .prism(0, 0.72, 0, 0.24, 0.04, 0.36, 7, 0x427642).prism(0, 0.96, 0, 0.15, 0, 0.36, 7, 0x4e844a).build();
-  m.oak = new Shape().prism(0, 0, 0, 0.07, 0.045, 0.42, 5, 0x5b3d2a).blob(0, 0.62, 0, 0.32, 0.85, 0x558237, 1).blob(0.2, 0.48, 0.08, 0.2, 0.85, 0x4b7531, 2, 0).blob(-0.17, 0.52, -0.12, 0.21, 0.85, 0x618f3e, 3, 0).build();
-  m.birch = new Shape().prism(0, 0, 0, 0.035, 0.022, 0.7, 5, 0xddd8cb).blob(0, 0.82, 0, 0.22, 1.35, 0x8ea33c, 5, 0).blob(0.1, 0.6, 0.05, 0.14, 1.1, 0x7d9636, 6, 0).build();
+  const pine = new Shape().prism(0, 0, 0, 0.06, 0.03, 0.9, 5, 0x5b3d2a);
+  [0x2b5430, 0x2f5a33, 0x376537, 0x3f723f, 0x4a8048].forEach((c, k) => pine.boughs(0.2 + k * 0.21, 0.43 - k * 0.075, 0.3 - k * 0.01, 9 - k, c, k * 17 + 3));
+  m.pine = pine.build();
+  m.oak = new Shape().prism(0, 0, 0, 0.07, 0.045, 0.42, 6, 0x5b3d2a).prism(0.05, 0.3, 0.02, 0.035, 0.02, 0.25, 4, 0x5b3d2a)
+    .crown(0, 0.66, 0, 0.3, 0.85, 0x558237, 1, 26).crown(0.21, 0.5, 0.1, 0.19, 0.85, 0x4b7531, 2, 13).crown(-0.18, 0.54, -0.13, 0.2, 0.85, 0x618f3e, 3, 13).build();
+  m.birch = new Shape().prism(0, 0, 0, 0.035, 0.022, 0.7, 5, 0xddd8cb).crown(0, 0.86, 0, 0.2, 1.4, 0x8ea33c, 5, 20).crown(0.1, 0.6, 0.05, 0.14, 1.1, 0x7d9636, 6, 10).build();
   m.pineFar = new Shape().prism(0, 0.1, 0, 0.36, 0, 1.15, 4, 0x3a6a3b).build();
   m.oakFar = new Shape().prism(0, 0.25, 0, 0.24, 0.32, 0.25, 5, 0x4b7531).prism(0, 0.5, 0, 0.32, 0.06, 0.38, 5, 0x5a8739).build();
 

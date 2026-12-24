@@ -1,6 +1,6 @@
 import { STYLES, type StyleId } from '../view/style';
 import {
-  AGES, AVENUE_COST, DAY, HIVE_HEARTS, HIVE_SECTOR, KINDS, MAX_TOWER, POLICIES, type PolicyId, STRIKE_COST, TECHS, type TechId, type Trait, type Kind, Owner, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, sectorAt, sectorCentre,
+  AGES, AVENUE_COST, DAY, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, sectorAt, sectorCentre,
 } from '../sim/config';
 import { isZoned, type Plan, type Sim, type SimEvent, type Struct, type Tool } from '../sim/sim';
 import type { Level } from '../view/camera';
@@ -55,6 +55,8 @@ export class UI {
   private trayKey = '';
   private reportShown: object | null = null;
   private resumeSpeed = 1;
+  private wonShown = false;
+  private sawAlive = false;
 
   constructor(private host: Host) {
     $('#top').innerHTML = `
@@ -238,7 +240,9 @@ export class UI {
     this.refresh();
     const { sim } = this.host;
     if (sim.over && $('#modal').hidden) this.showFallen();
-    if (sim.won && sim.report && sim.report !== this.reportShown) { this.reportShown = sim.report; this.showWon(); }
+    if (sim.won && !this.wonShown) { if (this.sawAlive) this.showWon(); this.wonShown = true; }
+    this.sawAlive = !sim.won;
+    if (!sim.won) this.wonShown = false;
     if (sim.report && sim.report !== this.reportShown) { this.reportShown = sim.report; this.showReport(); }
   }
 
@@ -266,7 +270,7 @@ export class UI {
       fill.style.width = '0';
     } else {
       title.textContent = `Siege ${sim.siege + 1} in ${left < 1 ? 'under a day' : `${Math.ceil(left)} days`}`;
-      note.textContent = `about ${sim.nextSize.toLocaleString('en')} creatures`;
+      note.textContent = sim.hive.open ? `heart ${HIVE_HEARTS - sim.hive.hearts + 1} of ${HIVE_HEARTS}: ${Math.ceil((sim.hive.heart / HEART_HP) * 100)}% left` : `about ${sim.nextSize.toLocaleString('en')} creatures`;
       fill.style.width = `${Math.max(0, Math.min(1, 1 - left / 8)) * 100}%`;
     }
 
@@ -307,8 +311,9 @@ export class UI {
     if (sim.hive.climb > 0.05 && !kinds.arc) return 'Climbers go straight over walls. Arc towers behind the wall catch them.';
     if (sim.siege > 0 && walls < 5) return 'Walls make the horde bunch up. Build them inside your towers\u2019 range.';
     if (sim.siege > 0 && TECHS.some((t) => !sim.techProblem(t.id))) return 'You can afford new research. Tap the flag.';
-    if (!sim.strikeProblem()) return 'You are ready to strike the hive. Tap the flag.';
-    if (sim.siege > 1 && sim.money > 2500 && sim.owners.filter((o) => o === Owner.City).length < 4) return 'You can afford an outpost. Go to the sector view and tap a neighbouring sector.';
+    if (!sim.marchProblem()) return 'You are ready to march on the Maw. Tap the flag.';
+    if (sim.hive.open && !sim.won) return 'Bring towers, power and ammo within range of the heart. It is exposed until the next siege.';
+    if (sim.claims && sim.money > 2500) return 'You can afford an outpost. Go to the sector view and tap a neighbouring sector.';
     return '';
   }
 
@@ -324,7 +329,8 @@ export class UI {
         html += `<div class="cards ${g.tools.length > 4 ? 'many' : ''}">${g.tools.map((c) => {
           const d = want[c.tool];
           const bar = d ? `<meter-bar title="Demand"><i style="--c:${d[1]};width:${Math.round(Math.max(0, Math.min(1, d[0] / (30 + sim.people * 0.15))) * 100)}%"></i></meter-bar>` : '';
-          return `<button data-tool="${c.tool}" class="${this.tool === c.tool ? 'on' : ''}">${icon(c.icon)}${c.name}<small>${c.note}</small>${bar}</button>`;
+          const wait = sim.locked(c.tool);
+          return `<button data-tool="${c.tool}" class="${this.tool === c.tool ? 'on' : ''}" ${wait ? 'disabled' : ''}>${icon(c.icon)}${c.name}<small>${wait || c.note}</small>${bar}</button>`;
         }).join('')}</div>`;
       const c = this.tool ? cardFor(this.tool) : null;
       const line = this.planText ?? {
@@ -364,7 +370,9 @@ export class UI {
     if (s.kind === 'outpost') lines.push('Holds this sector for you.');
     lines.push(`Condition ${Math.ceil((s.hp / s.max) * 100)}%.`);
     const tower = s.kind in WEAPONS, cost = sim.towerCost(s);
-    const improve = tower && s.level < MAX_TOWER ? `<button class="btn" data-do="improve" ${sim.money < cost ? 'disabled' : ''}>Improve, ${money(cost)}</button>` : '';
+    const wait = tower ? sim.towerWait(s) : '';
+    if (wait && s.level < 5) lines.push(`${wait}.`);
+    const improve = tower && !wait ? `<button class="btn" data-do="improve" ${sim.money < cost ? 'disabled' : ''}>Improve, ${money(cost)}</button>` : '';
     const fixed = s.kind === 'hall' || s.kind === 'outpost';
     return `<div class="info" style="padding:2px 4px"><header><h2>${def.name}${isZoned(s.kind) || tower ? `, level ${s.level}` : ''}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
       <p>${lines.join(' ')}</p>${fixed ? '' : `<div class="actions">${improve}<button class="btn plain" data-do="clear">Clear it</button></div>`}</div>`;
@@ -419,7 +427,7 @@ export class UI {
 
   showWelcome() {
     this.open(`<h2>Hold the city</h2>
-      <p>Grow a town, then keep it standing while a hive sends bigger and bigger hordes at it.</p>
+      <p>Hold one small zone against the hive for ${BREAKOUT} sieges. Then break out, cross the map and kill it.</p>
       <ul><li>Drag to move, pinch to zoom, twist to turn. Zoom right out to see the sectors.</li>
       <li>Roads carry your power. The horde follows them too.</li>
       <li>Towers need power. A blackout silences them.</li>
@@ -440,18 +448,20 @@ export class UI {
     const { sim } = this.host, next = AGES[sim.age + 1];
     const row = (id: string, name: string, text: string, right: string, off: boolean, on = false) =>
       `<button data-m="${id}" class="${on ? 'on' : ''}" ${off ? 'disabled' : ''}><span>${name}<small>${text}</small></span><em>${right}</em></button>`;
-    const why = sim.strikeProblem();
+    const why = sim.marchProblem();
     this.open(`${this.head(AGES[sim.age].name)}
       <p>${next ? `Becomes a ${next.name.toLowerCase()} at ${next.people.toLocaleString('en')} people, which opens more research.` : 'All research is open.'}</p>
       <h3>Policies</h3><div class="list">${POLICIES.map((p) => row(`p:${p.id}`, p.name, p.text, sim.policies[p.id] ? 'On' : 'Off', false, sim.policies[p.id])).join('')}</div>
       <h3>Research</h3><div class="list">${TECHS.map((t) => {
         const has = sim.techs.has(t.id), no = sim.techProblem(t.id);
-        return row(`t:${t.id}`, t.name, t.text, has ? 'Known' : sim.age < t.age ? no : money(t.cost), !!no, has);
+        return row(`t:${t.id}`, t.name, t.text, has ? 'Known' : sim.age < t.age || sim.siege < t.wave ? no : money(t.cost), !!no, has);
       }).join('')}</div>
-      <h3>Strike the hive</h3>
-      <p>${sim.won ? 'It is dead.' : `It can take ${sim.hive.hearts} more ${sim.hive.hearts === 1 ? 'strike' : 'strikes'}. Each one brings a bigger siege straight away, and counts once you survive it.${why ? ` ${why}.` : ''}`}</p>
-      ${sim.won ? '' : `<button class="btn hive" data-m="strike" ${why ? 'disabled' : ''}>Launch a strike, ${money(STRIKE_COST)}</button>`}`, (a) => {
-      if (a === 'strike') { this.closeModal(); const no = sim.strike(); if (no) this.say(no, 'bad'); return; }
+      <h3>The hive</h3>
+      <p>${sim.won ? 'It is dead.' : sim.hive.open
+        ? `${sim.hive.hearts} of ${HIVE_HEARTS} hearts still beat. The one in front has ${Math.ceil((sim.hive.heart / HEART_HP) * 100)}% left. It is exposed between sieges, so build towers in the Maw that can reach it.`
+        : `Kill it to win. March into the Maw, bring your towers up to the nest and break its ${HIVE_HEARTS} hearts. Each one that bursts sets off a furious siege.${why ? ` ${why}.` : ''}`}</p>
+      ${sim.won || sim.hive.open ? '' : `<button class="btn hive" data-m="march" ${why ? 'disabled' : ''}>March on the Maw, ${money(MARCH_COST)}</button>`}`, (a) => {
+      if (a === 'march') { this.closeModal(); const no = sim.march(); if (no) this.say(no, 'bad'); else this.host.world.rig.goTo(...sectorCentre(HIVE_SECTOR), 50); return; }
       const top = $('#modal').scrollTop, [kind, id] = a.split(':');
       if (kind === 'p') sim.setPolicy(id as PolicyId, !sim.policies[id as PolicyId]);
       if (kind === 't') { const no = sim.research(id as TechId); if (no) this.say(no, 'bad'); }
@@ -463,7 +473,7 @@ export class UI {
   private showWon() {
     const { sim } = this.host;
     this.open(`<h2>The hive is dead</h2>
-      <p>It took ${HIVE_HEARTS} strikes and ${sim.siege} sieges, and ${sim.people.toLocaleString('en')} people are still here to see it.</p>
+      <p>All ${HIVE_HEARTS} hearts are broken after ${sim.siege} sieges, and ${sim.people.toLocaleString('en')} people are still here to see it.</p>
       <div class="actions"><button class="btn" data-m="close">Keep building in peace</button><button class="btn plain" data-m="new">Start a new town</button></div>`, () => { this.closeModal(); this.host.newTown(); });
   }
 
@@ -504,10 +514,21 @@ export class UI {
     });
   }
 
+  /** What surviving this siege has just made possible. */
+  private opened(n: number): string {
+    const names = [
+      ...GROUPS.flatMap((g) => g.tools).filter((c) => UNLOCK[c.tool] === n).map((c) => `${c.name.toLowerCase()}s`),
+      ...TOWER_WAVE.flatMap((w, level) => (w === n && level > 1 ? [`tower level ${level}`] : [])),
+      ...TECHS.filter((t) => t.wave === n).map((t) => `research: ${t.name.toLowerCase()}`),
+    ];
+    const goal = n < BREAKOUT ? `${BREAKOUT - n} more ${BREAKOUT - n === 1 ? 'siege' : 'sieges'} until you can break out of the home zone.` : n === BREAKOUT ? '<b>You can now settle a neighbouring sector.</b>' : '';
+    return `${names.length ? `<p><b>Now open:</b> ${names.join(', ')}.</p>` : ''}${goal ? `<p>${goal}</p>` : ''}`;
+  }
+
   private showReport() {
     const { sim } = this.host, r = sim.report!, cost = sim.rebuildCost;
     const total = r.damage.gun + r.damage.arc + r.damage.mortar || 1, part = (n: number) => Math.round((n / total) * 100);
-    this.open(`${this.head(`Siege ${r.n} is over`)}${r.strike ? `<p><b>The strike worked.</b> ${sim.hive.hearts} more to kill the hive.</p>` : ''}
+    this.open(`${this.head(`Siege ${r.n} is over`)}${r.heart ? `<p><b>You survived its fury.</b> ${sim.hive.hearts} of ${HIVE_HEARTS} hearts still beat.</p>` : ''}${this.opened(r.n)}
       <p><b>${r.killed.toLocaleString('en')}</b> of ${r.sent.toLocaleString('en')} creatures killed. ${r.lost ? `You lost ${r.lost} ${r.lost === 1 ? 'building' : 'buildings'}${r.lostPeople ? `, and ${r.lostPeople.toLocaleString('en')} people have fled` : ''}.` : 'Nothing was destroyed.'}</p>
       <p>Guns did ${part(r.damage.gun)}% of the damage, arcs ${part(r.damage.arc)}% and mortars ${part(r.damage.mortar)}%.</p>
       <p><b>How the hive is changing</b></p>${this.traits(r.after, r.before)}

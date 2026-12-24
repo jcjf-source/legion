@@ -65,7 +65,9 @@ export const AVENUE_COST = 24;
 
 /** Each tower level adds this much. */
 export const TOWER_UP = { damage: 0.6, range: 0.7, power: 0.5, hp: 0.4, cost: 1.4 };
-export const MAX_TOWER = 3;
+export const MAX_TOWER = 5;
+/** Sieges survived before towers may reach each level. */
+export const TOWER_WAVE = [0, 0, 1, 8, 16, 28];
 
 export const ROAD_COST = 8;
 export const BRIDGE_COST = 40;
@@ -81,9 +83,12 @@ export const ZONE_POWER = [0, 0.25, 0.6, 1.4];
 export const LEVEL_PEOPLE = [0, 250, 900];
 export const TAX = { home: 0.34, shop: 0.6, work: 0.52 }; // per occupied person or job, per day
 
+/** Running a big city costs more per head, so income flattens out instead of snowballing. */
+export const CROWD = 4500;
+
 export const CREATURE = {
   hp: 20,
-  hpGrowth: 0.06, // extra health per siege survived
+  hpGrowth: 0.08, // extra health per siege survived
   speed: 2.4, // tiles per second on a road
   dps: 6,
   climbSpeed: 0.35,
@@ -95,33 +100,38 @@ export const BREEDS = [
   { name: 'Drone', hp: 1, speed: 1, dps: 1, gun: 1, mortar: 1 },
   { name: 'Climber', hp: 0.7, speed: 1, dps: 1, gun: 1, mortar: 1 },
   { name: 'Shellback', hp: 1.2, speed: 0.9, dps: 1, gun: 0.35, mortar: 1 },
-  { name: 'Runner', hp: 0.6, speed: 1.6, dps: 0.8, gun: 1, mortar: 0.35 },
+  { name: 'Runner', hp: 0.6, speed: 1.6, dps: 0.8, gun: 1, mortar: 0.2 },
   { name: 'Breaker', hp: 28, speed: 0.6, dps: 16, gun: 1, mortar: 1 },
 ];
-export const BREAKER_FROM = 4; // first siege that brings breakers
+export const BREAKER_FROM = 10; // first siege that brings breakers
 export const BREAKER_EVERY = 300; // one per this many creatures
+/** Sieges before the hive adapts at full speed. Early on there are few defences to choose from. */
+export const SLOW_LEARNER = 10;
 export const MAX_BRED = 0.85; // most of a horde that can be specially bred
 
 export type Trait = 'climb' | 'shell' | 'run';
 
 export type TechId =
-  | 'masonry' | 'drills' | 'grid' | 'optics' | 'filters' | 'crews' | 'coils' | 'powder' | 'expedition';
-export interface TechDef { id: TechId; name: string; age: number; cost: number; text: string }
+  | 'masonry' | 'drills' | 'magazines' | 'concrete' | 'turbines' | 'grid' | 'optics' | 'filters' | 'crews' | 'coils' | 'powder' | 'expedition';
+export interface TechDef { id: TechId; name: string; age: number; /** Sieges survived before it can be studied. */ wave: number; cost: number; text: string }
 export const AGES = [
   { name: 'Town', people: 0 },
   { name: 'City', people: 900 },
   { name: 'Metropolis', people: 2400 },
 ];
 export const TECHS: TechDef[] = [
-  { id: 'masonry', name: 'Masonry', age: 0, cost: 1200, text: 'Walls and gates are 60% stronger' },
-  { id: 'drills', name: 'Loading drills', age: 0, cost: 1500, text: 'Ammo reaches towers 50% faster' },
-  { id: 'grid', name: 'Smart grid', age: 1, cost: 4000, text: 'Towers use 40% less power' },
-  { id: 'optics', name: 'Rangefinders', age: 1, cost: 5500, text: 'All towers see 15% further' },
-  { id: 'filters', name: 'Filters', age: 1, cost: 5000, text: 'Industry and coal make half the waste' },
-  { id: 'crews', name: 'Repair crews', age: 1, cost: 6000, text: 'Buildings are repaired during sieges too' },
-  { id: 'coils', name: 'Forked coils', age: 2, cost: 14000, text: 'Arc towers hit twice as many creatures' },
-  { id: 'powder', name: 'Heavy powder', age: 2, cost: 14000, text: 'Mortar blasts are 30% wider' },
-  { id: 'expedition', name: 'Expedition force', age: 2, cost: 15000, text: 'Lets you strike the hive from a neighbouring sector' },
+  { id: 'masonry', name: 'Masonry', age: 0, wave: 2, cost: 1200, text: 'Walls and gates are 60% stronger' },
+  { id: 'drills', name: 'Loading drills', age: 0, wave: 8, cost: 1500, text: 'Ammo reaches towers 50% faster' },
+  { id: 'magazines', name: 'Deep magazines', age: 0, wave: 5, cost: 2200, text: 'Guns and mortars hold 60% more ammo' },
+  { id: 'grid', name: 'Smart grid', age: 1, wave: 10, cost: 4000, text: 'Towers use 40% less power' },
+  { id: 'optics', name: 'Rangefinders', age: 1, wave: 12, cost: 5500, text: 'All towers see 15% further' },
+  { id: 'filters', name: 'Filters', age: 1, wave: 9, cost: 5000, text: 'Industry and coal make half the waste' },
+  { id: 'crews', name: 'Repair crews', age: 1, wave: 14, cost: 6000, text: 'Buildings are repaired during sieges too' },
+  { id: 'turbines', name: 'Tall turbines', age: 1, wave: 17, cost: 9000, text: 'Turbines make 60% more power' },
+  { id: 'coils', name: 'Forked coils', age: 1, wave: 20, cost: 14000, text: 'Arc towers hit twice as many creatures' },
+  { id: 'powder', name: 'Heavy powder', age: 1, wave: 22, cost: 14000, text: 'Mortar blasts are 30% wider' },
+  { id: 'concrete', name: 'Reinforced concrete', age: 1, wave: 27, cost: 18000, text: 'Walls and gates are twice as strong again' },
+  { id: 'expedition', name: 'Expedition force', age: 2, wave: 33, cost: 15000, text: 'Lets you march on the Maw from a neighbouring sector' },
 ];
 
 export type PolicyId = 'curfew' | 'conscription' | 'rationing';
@@ -131,17 +141,44 @@ export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
   { id: 'rationing', name: 'Power rationing', text: 'Buildings use 40% less power, but stop growing taller' },
 ];
 
-export const STRIKE_COST = 8000;
-export const STRIKE_SIZE = 1.35; // a strike provokes a siege this much bigger than usual
-export const HIVE_HEARTS = 3;
+/** What a player can build once this many sieges are behind them. Anything not listed is there from the start. */
+export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6 };
+
+// ---- The campaign: hold the home zone, break out, then take the Maw.
+/** Sieges to survive before any other sector can be settled. */
+export const BREAKOUT = 25;
+/** After that, one more outpost is allowed for every few sieges survived. */
+export const CLAIM_EVERY = 3;
+/** The hive takes a new sector after these sieges, which opens a second and third front on the home zone. */
+export const BLIGHT_AT = [9, 17];
+/** Once the city has broken out, it spreads again this often. */
+export const BLIGHT_EVERY = 5;
+/** Every fifth siege is a big one. */
+export const BIG_EVERY = 5;
+export const BIG_SIZE = 1.3;
+
+export const MARCH_COST = 12000;
+export const HIVE_HEARTS = 5;
+export const HEART_HP = 26000;
+/** Tiles around the hive's heart where nothing can be built. */
+export const HEART_ROOM = 6;
+/** Towers further from the heart than this cannot hurt it, whatever their range. */
+export const HEART_REACH = 20;
+/** A broken heart provokes one siege this much bigger than usual, but every later horde is smaller by HEART_LOSS. */
+export const HEART_RAGE = 1.25;
+export const HEART_LOSS = 0.13;
+/** How hard each weapon hits the heart, compared with one creature. */
+export const HEART_HIT = { gun: 1, arc: 3, mortar: 6 } as const;
 
 // Movement costs for the flow field. Roads are cheap, which is what makes the horde follow them.
 export const PATH = { road: 10, avenue: 8, grass: 24, forest: 42, ford: 45, wallBase: 60, wallPerHp: 0.8, climb: 50 };
 
 export const FIRST_SIEGE_DAYS = 8;
-export const SIEGE_GAP_DAYS = 6;
+export const SIEGE_GAP_DAYS = 10;
 export const SIEGE_TIMEOUT = 220; // seconds before leftover creatures slink home
-export const siegeBase = (n: number) => Math.round(45 * Math.pow(1.48, n));
+/** Horde size by siege. Climbs steadily while the city is confined, then more gently as health takes over. */
+export const siegeBase = (n: number) =>
+  Math.round(26 * Math.pow(1.15, Math.min(n, BREAKOUT) - 1) * Math.pow(1.045, Math.max(0, n - BREAKOUT)) * (n % BIG_EVERY === 0 ? BIG_SIZE : 1));
 
 export interface SectorDef { name: string; trait: string; perk: 'none' | 'wind' | 'ore' | 'farm' }
 export const SECTOR_DEFS: SectorDef[] = [

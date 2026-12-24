@@ -28,8 +28,10 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **The horde follows roads** because they are the quickest ground. The red line shows its likely route.
 - **Traffic is real.** People travel to work and shops, and goods and ammunition share the same roads. Jams cost income and starve towers. Avenues carry over three times as much, but the horde is quicker on them.
 - **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
-- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Spread the work and it learns nothing. Huge breakers join from the fourth siege.
-- **The flag button** holds research, city policies and the strike on the hive. Survive three strikes and you win.
+- **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Spread the work and it learns nothing. Huge breakers join from the tenth siege.
+- **You start with one sector** and hold it for 25 sieges. New towers, research and tower levels open as sieges pass. After that you can claim a neighbouring sector every few sieges.
+- **Killing the hive ends the game.** Reach a sector next to the Maw, research the expedition and march. Then build towers close enough to break the hive's five hearts, while it fights back harder with each one lost.
+- **The flag button** holds research, city policies and the march on the Maw.
 - **Waste feeds the hive.** Industry and coal make the next siege bigger.
 - **Sectors** are claimed with outposts. The hive claims them too, and then attacks from there.
 
@@ -39,11 +41,12 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - `src/view` draws the simulation and never changes it. `camera.ts` decides the zoom level, `ground.ts` draws the sector map and the horde seen from afar.
 - Lighting lives in four files: `sky.ts` turns the time left before a siege into an hour of the day, `lightfield.ts` paints every lamp, fire and gunshot into one top-down picture that all materials read, `post.ts` adds glow and film colour, and `env.ts` holds the values and shader code they share.
 - `particles.ts` and `effects.ts` draw fire, smoke, tracers and searchlights. `models.ts` builds every model in code, so there are no asset files.
+- `surfaces.ts` paints brick, tile, steel, rock and other surfaces at start-up: bumps, shading and roughness. `env.ts` teaches every lit material to use them, and gives them a sky to reflect. `post.ts` also works out the light in the haze, using the sun's shadow map and the lamp picture.
 - `style.ts` holds the art styles (Cinematic, Toy town and Comic, in the menu). Each is a short list of numbers read by the shared shaders, so all styles use the same models.
 - `weather.ts` picks clear, mist, rain or storm for each stretch between sieges. Wet surfaces write how mirror-like they are into the picture's alpha, and `post.ts` traces reflections there. Weather is for looks only.
 - `src/sim/traffic.ts` works out who is on which road.
 - `src/ui` is the buttons, panels and touch handling.
-- `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` prints how it fares over twelve sieges.
+- `tests/bot.ts` is a scripted player. `TUNE=7,2 npx vitest run tests/tune.test.ts --disable-console-intercept` plays a whole campaign and prints how it fares.
 
 All creatures share one flow field, so thousands cost little more to steer than one. Close up they are drawn one by one; from far away they are drawn as a single mass from the same positions.
 

@@ -118,6 +118,12 @@ export class Weather {
   /** How much nearer the haze sits, as a multiplier on fog distance. */
   get clear() { return 1 - 0.3 * Math.max(this.mist, this.rain * 0.7); }
 
+  /** Thickness of the haze near the ground. Low sun and night have more of it, so beams show when the light is best. */
+  get air() {
+    const low = 1 - smooth(0.35, 0.7, env.uSunDir.value.y);
+    return 0.006 + low * 0.008 + env.uNight.value * 0.004 + this.mist * 0.026 + this.rain * 0.005;
+  }
+
   draw(x: number, z: number, span: number, dist: number, share: number, layers: number) {
     const near = 1 - smooth(55, 85, span);
     this.drops.visible = this.rain > 0.03 && near > 0.02;

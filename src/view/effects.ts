@@ -37,7 +37,7 @@ export class Effects {
 
   constructor(private sim: Sim, car: THREE.BufferGeometry, private lights: LightField) {
     this.shells = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.11, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.2, 0.7) }), 64);
-    this.chunks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.6, 0.8), dress(new THREE.MeshLambertMaterial({ color: 0x5d5148 }), { key: 'chunk' }), CHUNKS);
+    this.chunks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.6, 0.8), dress(new THREE.MeshStandardMaterial({ color: 0x5d5148 }), { key: 'chunk' }), CHUNKS);
     const geo = car.clone();
     geo.setAttribute('lit', new THREE.InstancedBufferAttribute(new Float32Array(160).fill(1), 1));
     this.cars = new THREE.InstancedMesh(geo, litMaterial(), 160);

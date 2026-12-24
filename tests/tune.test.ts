@@ -10,10 +10,12 @@ const styles = [
   { defend: true, walls: true },
 ];
 
-test.runIf(process.env.TUNE)('balance report', { timeout: 300000 }, () => {
+test.runIf(process.env.TUNE)('balance report', { timeout: 900000 }, () => {
+  // Long games take minutes, so each line is written as it happens.
+  const out = (line: string) => { process.stdout.write(`${line}\n`); };
   const lines = [`seed ${seed} ${JSON.stringify(styles[style])}`];
   const start = performance.now();
-  const end = play(seed, 12, styles[style], (s) => lines.push(s));
+  const end = play(seed, 70, styles[style], out);
   lines.push(`${((performance.now() - start) / (end.time * 20)).toFixed(2)} ms per tick`);
   const g = new Sim(seed);
   g.callSiege(3000);

@@ -16,6 +16,8 @@ export interface Style {
   clouds: number;
   /** Haze: how close it starts, compared with the plain look. */
   clear: number;
+  /** Strength of sunbeams and glowing haze. */
+  air: number;
   ink: number; dots: number;
   /** Sheen on surfaces, like painted wood or plastic. */
   gloss: number;
@@ -30,17 +32,17 @@ export interface Style {
 export type StyleId = 'cinematic' | 'toy' | 'comic';
 export const STYLES: Record<StyleId, Style> = {
   cinematic: {
-    name: 'Cinematic', bands: 0, flat: 0, gamma: 1.12, colour: 0.82, sun: 1.15, sky: 0.95, clouds: 0.95, clear: 0.95, ink: 0, dots: 0, gloss: 0, grass: true, night: 1.12,
-    contrast: 1.12, saturation: 0.94, exposure: 1.3, vignette: 0.95, glow: 1.15, focus: 0.45, grain: 1.6,
+    name: 'Cinematic', bands: 0, flat: 0, gamma: 1.12, colour: 0.82, sun: 1.42, sky: 0.8, clouds: 0.95, clear: 0.95, air: 1, ink: 0, dots: 0, gloss: 0, grass: true, night: 1.12,
+    contrast: 1.2, saturation: 0.98, exposure: 1.3, vignette: 0.95, glow: 1.15, focus: 0.45, grain: 1.6,
     shade: [-0.006, 0.012, 0.024], light: [1.05, 1, 0.92],
   },
   toy: {
-    name: 'Toy town', bands: 0, flat: 1, gamma: 0.72, colour: 1.5, sun: 1, sky: 1.75, clouds: 0, clear: 2, ink: 0, dots: 0, gloss: 0.3, grass: false, night: 0.95,
+    name: 'Toy town', bands: 0, flat: 1, gamma: 0.72, colour: 1.5, sun: 1, sky: 1.75, clouds: 0, clear: 2, air: 0.4, ink: 0, dots: 0, gloss: 0.3, grass: false, night: 0.95,
     contrast: 1.06, saturation: 1.12, exposure: 1.12, vignette: 0, glow: 0.75, focus: 1.1, grain: 0,
     shade: [0.03, 0.01, 0.05], light: [1.02, 1, 0.98],
   },
   comic: {
-    name: 'Comic', bands: 1, flat: 0.9, gamma: 0.8, colour: 1.12, sun: 1.15, sky: 1.25, clouds: 0, clear: 2.2, ink: 1, dots: 1, gloss: 0, grass: false, night: 1.2,
+    name: 'Comic', bands: 1, flat: 0.9, gamma: 0.8, colour: 1.12, sun: 1.15, sky: 1.25, clouds: 0, clear: 2.2, air: 0, ink: 1, dots: 1, gloss: 0, grass: false, night: 1.2,
     contrast: 1.12, saturation: 1.12, exposure: 1.18, vignette: 0.2, glow: 0.7, focus: 0, grain: 0,
     shade: [0.01, 0, 0.045], light: [1.03, 1.01, 0.97],
   },
