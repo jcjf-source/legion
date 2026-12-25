@@ -33,7 +33,7 @@ export interface KindDef {
 }
 
 export const KINDS: Record<Kind, KindDef> = {
-  hall: { name: 'City hall', size: 3, hp: 2500, cost: 0, upkeep: 0, supply: 8, lure: 0, stores: true },
+  hall: { name: 'City hall', size: 3, hp: 1800, cost: 0, upkeep: 0, supply: 8, lure: 0, stores: true },
   outpost: { name: 'Outpost', size: 2, hp: 900, cost: 1200, upkeep: 15, supply: 6, lure: 60, stores: true },
   home: { name: 'Homes', size: 1, hp: 90, cost: 0, upkeep: 0, lure: 160 },
   shop: { name: 'Shops', size: 1, hp: 90, cost: 0, upkeep: 0, lure: 160 },
@@ -49,9 +49,9 @@ export const KINDS: Record<Kind, KindDef> = {
 };
 
 export const WEAPONS = {
-  gun: { range: 8.5, min: 0, cooldown: 0.25, damage: 9 },
+  gun: { range: 8.5, min: 0, cooldown: 0.25, damage: 10 },
   arc: { range: 4.6, min: 0, cooldown: 0.8, damage: 24, targets: 10 },
-  mortar: { range: 17, min: 4, cooldown: 2.4, damage: 18, splash: 2.1, flight: 0.9 },
+  mortar: { range: 17, min: 4, cooldown: 2.4, damage: 18, splash: 2, targets: 16, flight: 0.9 },
 } as const;
 
 /** Shots a full tower holds. The arc tower runs on power alone. */
@@ -121,7 +121,7 @@ export const MAX_BRED = 0.85; // most of a horde that can be specially bred
 
 export type Trait = 'climb' | 'shell' | 'run' | 'ground';
 /** Share of the horde stopped by walls, or of the damage done by one weapon, that makes the hive answer it. */
-export const TRIGGER: Record<Trait, number> = { climb: 0.16, shell: 0.44, run: 0.56, ground: 0.5 };
+export const TRIGGER: Record<Trait, number> = { climb: 0.16, shell: 0.44, run: 0.5, ground: 0.46 };
 
 export type TechId =
   | 'masonry' | 'drills' | 'magazines' | 'concrete' | 'turbines' | 'grid' | 'optics' | 'filters' | 'crews' | 'coils' | 'powder' | 'expedition';
@@ -157,13 +157,13 @@ export const CHARTERS: { siege: number; pair: [Charter, Charter] }[] = [
     { id: 'market', name: 'Market town', text: 'Shops earn 20% more' },
     { id: 'arsenal', name: 'Arsenal', text: 'All towers fire 10% faster, and ammo reaches them 30% faster' }] },
   { siege: 15, pair: [
-    { id: 'streets', name: 'Wide streets', text: 'Streets and avenues carry 40% more' },
-    { id: 'grids', name: 'Local grids', text: 'Turbines make 70% more power, with no waste to feed the hive' }] },
+    { id: 'streets', name: 'Wide streets', text: 'Streets and avenues carry 15% more' },
+    { id: 'grids', name: 'Local grids', text: 'Turbines make twice the power, with no waste to feed the hive' }] },
   { siege: 20, pair: [
     { id: 'highrise', name: 'High rises', text: 'Homes of level 3 and 4 hold 20% more people, and a crowded city costs less to run' },
     { id: 'militia', name: 'Militia', text: 'Walls and gates are 40% stronger, and towers 30% stronger' }] },
 ];
-export const CHARTER = { garden: 4, foundry: 1.25, market: 1.2, arsenal: 1.3, arsenalHaste: 1.1, streets: 1.4, grids: 1.7, highrise: 1.2, highriseCrowd: 1.15, militia: 1.4, militiaTowers: 1.3 };
+export const CHARTER = { garden: 4, foundry: 1.25, market: 1.2, arsenal: 1.3, arsenalHaste: 1.1, streets: 1.15, grids: 2, highrise: 1.2, highriseCrowd: 1.15, militia: 1.4, militiaTowers: 1.3 };
 
 export type PolicyId = 'curfew' | 'conscription' | 'rationing';
 export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
@@ -183,10 +183,10 @@ export const CLAIM_EVERY = 3;
 /** The hive takes a new sector after these sieges, which opens a second and third front on the home zone. */
 export const BLIGHT_AT = [9, 17];
 /** Once the city has broken out, it spreads again this often. */
-export const BLIGHT_EVERY = 5;
+export const BLIGHT_EVERY = 8;
 /** Every fifth siege is a big one. */
 export const BIG_EVERY = 5;
-export const BIG_SIZE = 1.3;
+export const BIG_SIZE = 1.2;
 
 export const MARCH_COST = 5000;
 export const HIVE_HEARTS = 5;
@@ -218,12 +218,12 @@ export const SIEGE_TIMEOUT = 220; // seconds before the last few creatures slink
 export const STRAGGLERS = 0.1; // if more of the horde than this is left by then, it makes for the hall instead
 export const RUSH_TIME = 120; // seconds that last rush may take, so a siege always ends
 /** How much tougher creatures get with each siege survived: from, to, step. */
-const TOUGH = [[0, 3, 0.23], [3, 12, 0.53], [12, BREAKOUT, 0.1], [BREAKOUT, 99, 0.02]];
+const TOUGH = [[0, 3, 0.18], [3, 9, 1.1], [9, BREAKOUT, 0.07], [BREAKOUT, 99, 0.05]];
 /** Health of the whole horde, in multiples of CREATURE.hp. It toughens fast at first, and slowly once numbers do the work. */
 export const siegeHealth = (survived: number) =>
   TOUGH.reduce((hp, [from, to, step]) => hp + step * Math.max(0, Math.min(survived, to) - from), 1);
 /** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently once the city breaks out. */
-export const HORDE = { first: 34, young: 1.24, youngUntil: 12, grown: 1.062, old: 1.01 };
+export const HORDE = { first: 34, young: 1.26, youngUntil: 9, grown: 1.065, old: 1.01 };
 export const siegeBase = (n: number) =>
   Math.round(HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
     * Math.pow(HORDE.grown, Math.max(0, Math.min(n, BREAKOUT) - HORDE.youngUntil))
@@ -264,7 +264,7 @@ export const DEBT_HASTE = 0.7; // how fast unpaid crews fire
 /** Emergency money after a siege for a town that is broke and losing more. */
 export const RELIEF = { below: 500, base: 1500, perSiege: 100, every: 3 };
 /** Paid for a siege with nothing lost, and the bonus for calling it with this share of the wait still to go. */
-export const CLEAN_PAY = { perSiege: 300, most: 3000, early: 0.25, earlyShare: 0.4 };
+export const CLEAN_PAY = { perSiege: 300, most: 5000, early: 0.25, earlyShare: 0.4 };
 /** Share of what a tower's upgrades cost that rebuilding it at the same level costs. */
 export const REBUILD_UPGRADES = 0.5;
 /** Losing this many buildings in one siege earns a plain warning. */
@@ -281,9 +281,10 @@ export const OMENS: Omen[] = [
   { id: 'stampede', name: 'Stampede', text: 'Most of it will be runners, too fast for mortars. Guns and arcs stop them.', size: 0.8 },
   { id: 'iron', name: 'Iron tide', text: 'Most of it will be shellbacks, which shrug off guns. Bring arcs and mortars.', size: 0.8 },
   { id: 'beasts', name: 'Siege beasts', text: 'A smaller horde with three times the breakers. Focus fire brings them down.', size: 0.6 },
-  { id: 'prongs', name: 'Two-pronged', text: 'Half of it will come from another edge of the map. Check both pink trails.', size: 0.7 },
+  { id: 'prongs', name: 'Two-pronged', text: 'A third of it will come from another edge of the map. Check both pink trails.', size: 0.7 },
 ];
 export const OMEN_FROM = 6; // then two in every five sieges: 6, 8, 11, 13, 16, 18...
 export const STAMPEDE = 0.7; // share of runners
 export const IRON = 0.6; // share of shellbacks
 export const BEASTS = 3; // times the usual breakers
+export const PRONG_EVERY = 3; // one creature in this many comes from the other edge

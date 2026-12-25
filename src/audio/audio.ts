@@ -83,7 +83,7 @@ class Choir {
       if (dull) { dull.Q.value = 0.3; dull.connect(gain); }
       gain.connect(pan);
       // A voice is only plugged in while it sounds, because idle ones still cost the phone work.
-      const v: Voice = { src: null, gain, pan, dull, name: 'tap', ends: 0, rank: 0, rest: (e) => { if (e.target === v.src) { v.src = null; pan.disconnect(); } } };
+      const v: Voice = { src: null, gain, pan, dull, name: 'tap', ends: 0, rank: 0, rest: (e) => { (e.target as AudioNode).disconnect(); if (e.target === v.src) { v.src = null; pan.disconnect(); } } };
       this.voices.push(v);
     }
   }
@@ -263,6 +263,7 @@ export class Sound {
   private scan = 0;
   private silent = 0;
   private hush = 0;
+  private lost = 0;
   private near = 0;
   private side = 0;
   private danger = 0;
@@ -390,7 +391,14 @@ export class Sound {
     const { eye } = this, d = this.desk;
     eye.x = s.x; eye.z = s.z; eye.span = s.span; eye.yaw = s.yaw;
     this.signals(s);
-    if (!d || !this.running) return;
+    if (!d) return;
+    if (!this.running) {
+      // A call or another app can stop the sound while the game stays on screen. Ask for it back now and then.
+      this.lost += s.dt;
+      if (this.lost > 2) { this.lost = 0; this.unlock(); }
+      return;
+    }
+    this.lost = 0;
     this.hush = Math.max(0, this.hush - s.dt);
     this.mood += clamp((s.attacking ? 1 : 0) - this.mood, -s.dt / 5, s.dt / 2.5);
     this.danger += (clamp(s.danger, 0, 1) - this.danger) * Math.min(1, s.dt * 0.7);

@@ -71,7 +71,8 @@ export class Effects {
       vertexShader: 'uniform float uTime; void main() { vec3 p = position; float id = float(gl_InstanceID), beat = sin(uTime * 9.0 + id * 1.9) * smoothstep(-0.3, 0.4, sin(uTime * 0.7 + id)); p.y += abs(p.x) * (0.15 + beat * 0.45); gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(p, 1.0); }',
       fragmentShader: 'uniform vec3 uSunCol, uSkyCol; void main() { gl_FragColor = vec4(uSkyCol * 0.8 + uSunCol * 0.55, 1.0); }',
     }), BIRDS);
-    this.cars.castShadow = this.cars.receiveShadow = true;
+    // The shadow picture is only redrawn when the view moves, so a driving car would leave its shadow behind.
+    this.cars.receiveShadow = true;
     this.cars.setColorAt(0, PAINT[0]);
 
     const beam = new THREE.CylinderGeometry(1, 0.05, 1, 20, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.5);
@@ -138,10 +139,10 @@ export class Effects {
 
   /** A fireball: white flash, rolling flame, flung sparks, then smoke that hangs about. */
   private blast(x: number, z: number, size: number, y = 0.2) {
-    this.fire.add({ x, y: y + 0.3, z, size: size * 1.5, life: 0.14, r: 9, g: 7, b: 4.5 });
+    this.fire.add({ x, y: y + 0.3, z, size: size * 1.05, life: 0.12, r: 7, g: 5, b: 2.8 });
     for (let i = 0; i < 7 + size * 3; i++) {
       const a = rnd(0, 6.28), v = rnd(0.4, 2.2) * size;
-      this.fire.add({ x, y: y + rnd(0, 0.3), z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(0.8, 2.6) * Math.sqrt(size), size: size * rnd(0.16, 0.34), grow: size * 0.3, life: rnd(0.3, 0.75), r: 4.2, g: 1.7, b: 0.5, drag: 3.2 });
+      this.fire.add({ x, y: y + rnd(0, 0.3), z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(0.8, 2.6) * Math.sqrt(size), size: size * rnd(0.16, 0.34), grow: size * 0.3, life: rnd(0.3, 0.75), r: 2.5, g: 0.95, b: 0.26, drag: 3.2 });
     }
     for (let i = 0; i < 8 + size * 4; i++) {
       const a = rnd(0, 6.28), v = rnd(2, 6) * Math.sqrt(size);
@@ -149,12 +150,12 @@ export class Effects {
     }
     for (let i = 0; i < 4 + size * 2; i++) {
       const a = rnd(0, 6.28), v = rnd(0.2, 1) * size;
-      this.smoke.add({ x, y: y + 0.2, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(0.5, 1.4), size: size * 0.28, grow: size * 0.75, life: rnd(1.2, 2.6), r: 0.2, g: 0.17, b: 0.16, a: 0.62, drag: 1.4 });
+      this.smoke.add({ x, y: y + 0.2, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, vy: rnd(0.5, 1.4), size: size * 0.28, grow: size * 0.75, life: rnd(1.2, 2.6), r: 0.12, g: 0.105, b: 0.1, a: 0.55, drag: 1.4 });
     }
     // Dust ring racing outwards
     for (let i = 0; i < 9; i++) {
       const a = (i / 9) * 6.28, v = 4.2 * size;
-      this.smoke.add({ x, y: 0.1, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, size: 0.16 * size, grow: 0.4 * size, life: 0.7, r: 0.5, g: 0.4, b: 0.28, a: 0.38, drag: 5 });
+      this.smoke.add({ x, y: 0.1, z, vx: Math.cos(a) * v, vz: Math.sin(a) * v, size: 0.16 * size, grow: 0.4 * size, life: 0.7, r: 0.3, g: 0.24, b: 0.17, a: 0.34, drag: 5 });
     }
     this.flash(x, z, size * 3.6, FIRE, 3.6, 0.45);
     this.stains.add(x, z, size * 0.95, [0.035, 0.028, 0.025]);
@@ -179,7 +180,7 @@ export class Effects {
       } else if (e.k === 'lost') {
         const c = e.size / 2, wall = e.kind === 'wall' || e.kind === 'gate';
         this.blast(e.x + c, e.z + c, e.size > 1 ? 2.6 : wall ? 0.7 : 1.4, 0.4);
-        for (let i = 0; i < (e.size > 1 ? 14 : 6); i++) this.smoke.add({ x: e.x + rnd(0, e.size), y: rnd(0.1, 0.8), z: e.z + rnd(0, e.size), vy: rnd(0.2, 0.8), vx: rnd(-0.4, 0.4), vz: rnd(-0.4, 0.4), size: 0.35 * c + 0.2, grow: 1.1, life: rnd(2, 4.5), r: 0.33, g: 0.29, b: 0.26, a: 0.6, drag: 0.8 });
+        for (let i = 0; i < (e.size > 1 ? 14 : 6); i++) this.smoke.add({ x: e.x + rnd(0, e.size), y: rnd(0.1, 0.8), z: e.z + rnd(0, e.size), vy: rnd(0.2, 0.8), vx: rnd(-0.4, 0.4), vz: rnd(-0.4, 0.4), size: 0.35 * c + 0.2, grow: 1.1, life: rnd(2, 4.5), r: 0.17, g: 0.15, b: 0.14, a: 0.55, drag: 0.8 });
         if (this.ruinList.length >= RUINS) this.ruinList.shift();
         this.ruinList.push({ x: e.x + c, z: e.z + c, size: e.size, t: 0, wall });
         this.ruinWait = 0;

@@ -1,4 +1,4 @@
-// Prints how a scripted player fares. Run with: TUNE=<seed>,<style 0-3> npx vitest run tests/tune.test.ts --disable-console-intercept
+// Prints how a scripted player fares. Run with: TUNE=<seed>,<style 0-4> npx vitest run tests/tune.test.ts --disable-console-intercept
 import { test } from 'vitest';
 import { Sim } from '../src/sim/sim';
 import { type Style, play, run } from './bot';
@@ -9,6 +9,7 @@ const styles: Style[] = [
   { defend: true, walls: false },
   { defend: true, walls: true },
   { defend: true, walls: false, weak: true },
+  { defend: true, walls: false, idle: 14 },
 ];
 // PICK=0110 chooses the second charter from the middle two pairs.
 if (process.env.PICK) for (const s of styles) s.charters = [...process.env.PICK].map(Number);

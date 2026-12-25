@@ -11,8 +11,8 @@ interface Hour {
 
 /** The sky is a clock. Morning follows a siege, the light turns gold as the next one nears, and hordes come at night. */
 const HOURS: Hour[] = [
-  { sun: 0xffc98f, power: 3.3, high: 30, turn: -62, sky: 0xa9c8f2, ground: 0x7d7a55, fill: 1.75, fog: 0xd9d6cf, night: 0, clouds: 0.3, lift: 0x1a2438, exposure: 1.12 },
-  { sun: 0xfff0d2, power: 3.7, high: 50, turn: 12, sky: 0xaad0ff, ground: 0x80864f, fill: 1.95, fog: 0xb4d3ea, night: 0, clouds: 0.5, lift: 0x122036, exposure: 1.12 },
+  { sun: 0xffd6a8, power: 3.5, high: 32, turn: -62, sky: 0x9fc4f5, ground: 0x74764f, fill: 1.55, fog: 0xc3cfda, night: 0, clouds: 0.3, lift: 0x1a2438, exposure: 1.12 },
+  { sun: 0xfff1da, power: 3.9, high: 50, turn: 12, sky: 0xaad0ff, ground: 0x80864f, fill: 1.7, fog: 0xa9cbe6, night: 0, clouds: 0.5, lift: 0x122036, exposure: 1.12 },
   { sun: 0xffa55c, power: 4.4, high: 19, turn: 66, sky: 0x8d9be0, ground: 0x8a5f44, fill: 1.6, fog: 0xd9a182, night: 0.4, clouds: 0.35, lift: 0x32194a, exposure: 1.0 },
   { sun: 0xa3b8e6, power: 1.3, high: 42, turn: 150, sky: 0x566a98, ground: 0x2b3450, fill: 1.15, fog: 0x161c2e, night: 1, clouds: 0.4, lift: 0x0e1428, exposure: 1.2 },
 ];

@@ -61,6 +61,8 @@ export const env = {
   uFlat: { value: 0 },
   uGloss: { value: 0 },
   uTone: { value: new THREE.Vector2(1, 1) },
+  /** 0 up close, 1 on the map of sectors, where each tree is only a dot. */
+  uAfar: { value: 0 },
 };
 
 export const GLSL = /* glsl */ `
@@ -171,6 +173,10 @@ export function dress<M extends THREE.Material>(mat: M, o: Dress): M {
         float mirror = 0.0, rough = 0.9, metal = 0.0;
         vec3 face = normalize((vec4(normalize(vNormal), 0.0) * viewMatrix).xyz), bent = face;
         ${o.frag ?? ''}
+        #ifndef FINE
+          // The lowest level traces no reflections, so puddles are only dark and damp, or the moon would fill them with white.
+          if (mirror > 0.0) rough = max(rough, 0.55);
+        #endif
         diffuseColor.rgb = tone(diffuseColor.rgb) * (1.0 - 0.25 * uWet) * (1.0 - 0.7 * mirror);`)
       // Solid things have no use for alpha, so it carries how strongly a spot mirrors: 1 is not at all.
       .replace('#include <opaque_fragment>', '#include <opaque_fragment>\n#ifdef OPAQUE\n gl_FragColor.a = 1.0 - mirror;\n#endif')
@@ -185,7 +191,7 @@ export function dress<M extends THREE.Material>(mat: M, o: Dress): M {
         rough = mix(rough, 0.34, step(0.01, uGloss));
         float roughnessFactor = clamp(rough, 0.06, 1.0);`)
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = metal * (1.0 - max(uBands, uFlat));')
-      .replace('#include <normal_fragment_maps>', '#ifdef FINE\n normal = normalize((viewMatrix * vec4(mix(bent, face, uFlat), 0.0)).xyz);\n#endif')
+      .replace('#include <normal_fragment_maps>', '#if defined(FINE) || defined(SOFT)\n normal = normalize((viewMatrix * vec4(mix(bent, face, uFlat), 0.0)).xyz);\n#endif')
       .replace('#include <lights_fragment_maps>', /* glsl */ `
         // Strong coloured light washes out what it lands on, or orange lamps would turn grass neon.
         vec3 lamp = lampLight(vW);
@@ -196,6 +202,8 @@ export function dress<M extends THREE.Material>(mat: M, o: Dress): M {
         float dim = cloudShade(vW.xz);
         reflectedLight.directDiffuse *= dim;
         reflectedLight.directSpecular *= dim * (1.0 - uBands) * (1.0 - 0.85 * mirror);
+        // Painted wood may shine, but a lawn that does shows the moon as a great pale stain.
+        reflectedLight.directSpecular *= 1.0 - 0.9 * step(0.01, uGloss) * smoothstep(0.9, 0.99, face.y);
         if (uBands > 0.0) {
           vec3 full = max(diffuseColor.rgb * uSunCol, vec3(0.0005));
           float k = dot(reflectedLight.directDiffuse, vec3(1.0)) / dot(full, vec3(1.0));

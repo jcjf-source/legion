@@ -40,11 +40,17 @@ export class Rig {
   /** Share of the width not covered by the buttons down the right-hand side. */
   private get clearWidth() { return this.w < 700 ? 1 - 62 / this.w : 1; }
 
+  /** How far to look past the target so that it lands in the clear part of the screen. The sector map sets its own. */
+  private get aside() { return (1 - this.clearWidth) * Math.tan((this.cam.fov * Math.PI) / 360) * this.cam.aspect * this.dist * (1 - this.sectorMix); }
+
   get level(): Level {
     return this.span < 34 ? 'street' : this.span < 92 ? 'district' : 'sector';
   }
   /** 0 at district zoom, 1 at sector zoom. */
   get sectorMix() { return smooth(78, 112, this.span); }
+
+  /** The spot being looked at, or glided to. */
+  get target(): [number, number] { return [this.gx, this.gz]; }
 
   goTo(x: number, z: number, span = this.gs, yaw = this.gy) {
     this.gx = clamp(x, 0, N);
@@ -123,15 +129,19 @@ export class Rig {
     const dist = this.span / this.perSpan;
     const pitch = THREE.MathUtils.degToRad(36 + 14 * smooth(12, 60, this.span) + 36 * smooth(60, 120, this.span));
     const flat = Math.cos(pitch) * dist;
-    this.cam.position.set(this.x + Math.sin(this.yaw) * flat, Math.sin(pitch) * dist, this.z + Math.cos(this.yaw) * flat);
-    this.cam.lookAt(this.x, 0, this.z);
+    const x = this.x + Math.cos(this.yaw) * this.aside, z = this.z - Math.sin(this.yaw) * this.aside;
+    this.cam.position.set(x + Math.sin(this.yaw) * flat, Math.sin(pitch) * dist, z + Math.cos(this.yaw) * flat);
+    this.cam.lookAt(x, 0, z);
     this.cam.near = Math.max(0.3, dist * 0.05);
     this.cam.far = dist * 5 + 60;
     this.cam.updateProjectionMatrix();
     this.cam.updateMatrixWorld();
     this.frustum.setFromProjectionMatrix(this.mat.multiplyMatrices(this.cam.projectionMatrix, this.cam.matrixWorldInverse));
+    this.frustum.planes.forEach((p, i) => { this.walls[i * 4] = p.normal.x; this.walls[i * 4 + 1] = p.normal.y; this.walls[i * 4 + 2] = p.normal.z; this.walls[i * 4 + 3] = p.constant; });
   }
 
+  /** The six sides of the view as plain numbers, for loops over thousands that cannot afford a call each. */
+  walls = new Float64Array(24);
   private frustum = new THREE.Frustum();
   private mat = new THREE.Matrix4();
   /** Whether a spot is on screen, or within `margin` tiles of being so. */

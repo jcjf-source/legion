@@ -63,7 +63,7 @@ export class Puffs {
           float a = smoothstep(0.06, 0.8, (1.0 - d) * 1.15 - (1.0 - lump) * 0.75) * vT.a;
           vec3 ball = normalize(vec3(vQ + (lump - 0.5) * 1.2, 1.1 - d));
           vec3 lamp = lampLight(vW);
-          vec3 c = vT.rgb * (uSkyCol * (0.95 + 0.3 * vQ.y) + uSunCol * (0.2 + 0.75 * max(dot(ball, vS), 0.0)) + lamp / (1.0 + dot(lamp, vec3(0.3))) * 1.2);
+          vec3 c = vT.rgb * (uSkyCol * (0.95 + 0.3 * vQ.y) + uSunCol * (0.2 + 0.75 * max(dot(ball, vS), 0.0)) + lamp / (1.0 + dot(lamp, vec3(0.45))) * 0.65);
           gl_FragColor = vec4(withFog(c, vD), a);`}
         }`,
     }));

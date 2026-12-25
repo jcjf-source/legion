@@ -1,4 +1,4 @@
-import { Breed, CHARTERS, DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, SECTORS, TECHS, TOWER_WAVE, sectorCentre } from '../src/sim/config';
+import { Breed, CHARTERS, DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, SECTORS, T, TECHS, TOWER_WAVE, sectorCentre } from '../src/sim/config';
 import { Sim, isZoned, type Tool } from '../src/sim/sim';
 
 export const run = (g: Sim, seconds: number) => {
@@ -17,24 +17,34 @@ export interface Style {
   walls: boolean;
   /** Builds far fewer towers, looks in every third day, seldom improves anything and never focuses fire. */
   weak?: boolean;
+  /** Builds this many level 3 towers, then never touches the city again. */
+  idle?: number;
   /** Which charter to take from each pair, 0 or 1. */
   charters?: number[];
 }
+
+/** What the bot wants in hand before it marches on the Maw. */
+const WAR_CHEST = 20000;
 
 /** A plain, sensible player: grows a grid town, keeps the lights on, and spends the rest on defence. */
 export class Bot {
   private step = 0;
   private towers = 0;
-  /** From here on the money goes to the march, unless there is plenty. */
-  private get saving() { return this.g.siege >= 34 && !this.g.hive.open && this.g.money < 25000; }
+  /** An idle player who has built all it means to. */
+  done = false;
+  /** From here on the money goes to the march, unless there is plenty or home is in trouble. */
+  private get saving() { return this.g.siege >= 32 && !this.g.hive.open && this.g.money < WAR_CHEST + 8000 && (this.g.report?.lost ?? 0) < 40; }
   constructor(private g: Sim, private opts: Style) {}
 
   day() {
-    const g = this.g, offer = g.charterOffer;
+    const g = this.g, offer = g.charterOffer, idle = this.opts.idle;
+    if (idle) this.done ||= g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && s.level >= 3).length >= idle;
+    if (this.done) return;
     if (offer) g.takeCharter(offer[this.opts.charters?.[CHARTERS.findIndex((c) => c.pair === offer)] ?? 0].id);
     if (g.hive.open) this.attackHeart();
     // Saving for the march comes before mending everything.
     if (g.rebuildCost && this.opts.defend && (!this.saving || g.rebuildCost < g.money * 0.4)) g.rebuild();
+    this.plug();
     this.relink();
     if (g.supply < g.demandPower + 6) this.place(g.money > 2600 && !g.charters.has('grids') ? 'coal' : 'turbine', hx - 14, hz + 10, 40);
     // A tower whose street has been cut off gets a turbine of its own.
@@ -44,21 +54,41 @@ export class Bot {
     if (g.supply < g.demandPower && g.siege > 5 && g.money < 3000) return;
     const siegeSoon = (g.nextSiege - g.time) / DAY < 3;
     if (this.opts.defend) {
-      const goal = this.opts.weak ? 2 + Math.floor(g.siege * 1.2) + (g.money > 20000 ? 4 : 0) : Math.min(36, 5 + Math.floor(g.siege * 1.3));
+      const goal = this.opts.weak ? 2 + Math.floor(g.siege * 1.2) + (g.money > 20000 ? 4 : 0) : idle ? Math.min(idle, 5 + Math.floor(g.siege * 1.3)) : Math.min(45, 7 + g.siege * 2);
       const hold = this.study(), best = TOWER_WAVE.filter((w) => w <= g.siege).length - 1;
       // Better towers come before more towers, then idle money becomes more of them.
       const grown = g.structs.every((s) => !s || !(s.kind in { gun: 1, arc: 1, mortar: 1 }) || s.level >= best);
-      while (!this.saving && !hold && g.money > 900 && (this.towers < goal || (!this.opts.weak && grown && g.money > 9000 && this.towers < goal + 24))) {
+      // Counts what stands, wherever it was put.
+      if (!this.opts.weak && !idle) this.towers = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 }).length;
+      while (!this.saving && !hold && g.money > 900 && (this.towers < goal || (!this.opts.weak && !idle && grown && g.money > 12000 && this.towers < 60))) {
         const want: Tool = this.towers % 3 === 1 ? 'mortar' : this.towers % 3 === 2 ? 'arc' : 'gun', tool = g.locked(want) ? 'gun' : want;
         if (!this.guardRoute(tool) && !this.place(tool, hx + 3, hz, 20)) break;
         this.towers++;
       }
-      if (!this.opts.weak && !this.saving) this.guardFlank();
+      if (!this.opts.weak && !idle && !this.saving) this.guardFlank();
       if (!this.opts.weak || g.money > 5000) this.invest(hold);
       if (this.opts.walls && siegeSoon && g.money > 1500) this.ring();
     }
     if (g.money > 900 && !siegeSoon && !this.saving) this.expand();
     if (g.siege >= 10 && g.money > 4000 && !this.saving) this.widen();
+  }
+
+  /** Upkeep eats a city with too many weak towers, so past this many the money goes into better ones. */
+  private get full() { return this.g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 }).length >= Math.min(60, 14 + this.g.siege * 2); }
+
+  /** Where the city lost buildings in the last siege. */
+  breaches: [number, number][] = [];
+  /** A few leakers can gut an unguarded street, so whatever was lost out of reach of the towers gets some of its own. */
+  private plug() {
+    const g = this.g;
+    if (this.opts.weak || this.opts.idle || !this.opts.defend) return;
+    for (let n = 0; this.breaches.length && g.money > 1200 && n < 3 && !this.full;) {
+      const [x, z] = this.breaches.shift()!;
+      if (Math.max(Math.abs(x - hx), Math.abs(z - hz)) > 24) continue;
+      const near = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - x, s.z - z) < 7).length;
+      if (near < 2 && this.place(near % 2 && !g.locked('arc') ? 'arc' : 'gun', x, z, 4)) n++;
+    }
+    this.breaches = [];
   }
 
   /** Joins one stretch of road that has buildings on it but no way to the city hall. */
@@ -67,9 +97,12 @@ export class Bot {
     if (g.money < 300) return;
     const lone = g.structs.find((s) => s && s.net >= 0 && s.net !== hall && (isZoned(s.kind) || s.kind in { gun: 1, arc: 1, mortar: 1 })
       && Math.max(Math.abs(s.x - hx), Math.abs(s.z - hz)) < 24);
-    if (!lone) return;
-    // Cheapest way over open ground, through zoned buildings if it must.
-    const start = g.roadNear(lone.x, lone.z), cost = new Map([[start, 0]]), from = new Map<number, number>(), open = new Set([start]);
+    if (lone) this.join(g.roadNear(lone.x, lone.z));
+  }
+
+  /** Lays the cheapest road from a tile to the city hall over open ground, through zoned buildings if it must. */
+  private join(start: number) {
+    const g = this.g, hall = g.net[g.roadNear(hx - 1, hz - 1, 3)], cost = new Map([[start, 0]]), from = new Map<number, number>(), open = new Set([start]);
     while (open.size) {
       let i = -1;
       for (const o of open) if (i < 0 || cost.get(o)! < cost.get(i)!) i = o;
@@ -111,17 +144,19 @@ export class Bot {
 
   /** Research first, then better towers, then the push on the hive. */
   private invest(hold: boolean) {
-    const g = this.g, spare = () => g.money - 1500;
+    const g = this.g, idle = this.opts.idle, spare = () => g.money - 1500;
     if (g.marchProblem().startsWith('Research')) g.research('expedition');
     if (this.saving && !g.marchProblem().startsWith('Research')) {
       if (g.claims) for (const s of [HIVE_SECTOR + SECTORS, HIVE_SECTOR - 1]) if (!g.claim(s)) break;
     }
+    // The road, the power and the first towers all have to be paid for at once.
+    if (!g.marchProblem() && g.money > WAR_CHEST) g.march();
+    if (g.hive.open && this.camp < 20) return;
     // Even out the levels, cheapest first, with power to spare.
     const towers = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 }).map((s) => s!).sort((a, b) => a.level - b.level);
-    for (const s of this.opts.weak ? towers.slice(0, 2) : hold ? [] : towers) if (g.supply > g.demandPower + 8 && g.towerCost(s) < spare() - (this.saving ? 12000 : 0)) g.improve(s);
+    for (const s of this.opts.weak ? towers.slice(0, 2) : hold ? [] : towers) if (g.supply > g.demandPower + 8 && g.towerCost(s) < spare() - (this.saving ? 12000 : 0) && !(idle && s.level >= 3)) g.improve(s);
     if (!g.locked('depot') && !g.structs.some((s) => s?.kind === 'depot') && spare() > 800) this.place('depot', hx + 6, hz - 2, 16);
     if (g.claims && spare() > 3000) for (const s of [HIVE_SECTOR + SECTORS, HIVE_SECTOR - 1]) if (!g.claim(s)) break;
-    if (!g.marchProblem()) g.march();
     if (g.traffic.flow < 0.85 && spare() > (g.traffic.flow < 0.7 ? 500 : 2000)) {
       const w = g.traffic.worst(g)!;
       for (let x = hx - 14; x <= hx + 14; x++) if (g.road[w.z * N + x] === 1) build(g, 'avenue', x, w.z);
@@ -129,21 +164,39 @@ export class Bot {
     }
   }
 
-  private roadIn = false;
-  /** Runs an avenue along the hive's own path back to its nest, then brings mortars and guns up to the heart. */
+  /** Where the road into the Maw ends, or -1 before there is one. */
+  private front = -1;
+  /** Towers standing around the heart. */
+  private get camp() {
+    const [mx, mz] = sectorCentre(HIVE_SECTOR);
+    return this.g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - mx, s.z - mz) < 21).length;
+  }
+  /** Runs a road from the city to the near side of the heart, then brings mortars and arcs up around its end. */
   private attackHeart() {
-    const g = this.g, [mx, mz] = sectorCentre(HIVE_SECTOR), path = g.ground.trace(mz * N + mx);
+    const g = this.g, [mx, mz] = sectorCentre(HIVE_SECTOR);
     const far = (i: number) => Math.hypot((i % N) + 0.5 - mx, Math.floor(i / N) + 0.5 - mz);
-    if (!this.roadIn) {
-      for (const i of path) if (far(i) > 9) build(g, 'road', i % N, Math.floor(i / N));
-      this.roadIn = true;
-      return;
+    const home = (i: number) => Math.hypot((i % N) - hx, Math.floor(i / N) - hz);
+    if (this.front < 0) {
+      // Open ground only, with room for the camp.
+      const room = (i: number) => {
+        let n = 0;
+        for (let dz = -6; dz <= 6; dz++) for (let dx = -6; dx <= 6; dx++) if (g.terrain[i + dz * N + dx] <= T.Forest && !g.plan('wall', (i % N) + dx, Math.floor(i / N) + dz, (i % N) + dx, Math.floor(i / N) + dz).why) n++;
+        return n;
+      };
+      for (let i = 0; i < N * N; i++)
+        if (far(i) > 14 && far(i) < 17 && (this.front < 0 || home(i) < home(this.front)) && g.plan('gun', i % N, Math.floor(i / N), i % N, Math.floor(i / N)).why.startsWith('Must be within') && room(i) > 110) this.front = i;
+    }
+    // Every siege tramples some of the way in, so it is mended first.
+    const at = this.front, hall = g.net[g.roadNear(hx - 1, hz - 1, 3)];
+    if (g.net[at] !== hall) {
+      this.join(at);
+      if (g.net[at] !== hall) return;
+      // A cross street gives the towers somewhere to stand.
+      build(g, 'road', (at % N) - 5, Math.floor(at / N), (at % N) + 5, Math.floor(at / N));
     }
     if (g.supply < g.demandPower + 25) this.place('coal', hx - 14, hz + 10, 40);
-    const front = path.filter((i) => far(i) > 14 && far(i) < 19), at = front[front.length >> 1] ?? path[18];
-    const near = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - mx, s.z - mz) < 21).length;
     if (!g.structs.some((s) => s?.kind === 'depot' && Math.hypot(s.x - mx, s.z - mz) < 30)) this.place('depot', at % N, Math.floor(at / N), 10);
-    for (let k = near; k < 40 && g.money > 2500; k++) if (!this.place(k % 3 ? 'mortar' : 'arc', at % N, Math.floor(at / N), 9)) break;
+    for (let k = this.camp; k < 40 && g.money > 2500; k++) if (!this.place(k % 3 ? 'mortar' : 'arc', at % N, Math.floor(at / N), 9)) break;
   }
 
   private expand() {
@@ -178,11 +231,11 @@ export class Bot {
 
   /** Any trail with few towers on it gets more, such as one from fresh blight or an announced second prong. */
   private guardFlank() {
-    const g = this.g, enough = Math.min(12, 2 + Math.floor(g.siege / 2));
+    const g = this.g, enough = Math.min(12, 2 + Math.floor(g.siege / 3));
     for (const route of g.routes()) {
       const i = route[Math.max(0, route.length - 8)], x = i % N, z = Math.floor(i / N);
       const near = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && Math.hypot(s.x - x, s.z - z) < 9).length;
-      for (let k = near; k < enough && g.money > 1200; k++) if (!this.place(g.locked('mortar') ? 'gun' : (['gun', 'arc', 'mortar'] as const)[k % 3], x, z, 9)) break;
+      for (let k = near; k < (this.full ? 5 : enough) && g.money > 1200; k++) if (!this.place(g.locked('mortar') ? 'gun' : (['gun', 'arc', 'mortar'] as const)[k % 3], x, z, 9)) break;
     }
   }
 
@@ -212,6 +265,7 @@ export function play(
     g.tick();
     for (const e of g.events) {
       if (e.k === 'lost' && (e.kind === 'wall' || e.kind === 'gate')) walls++;
+      else if (e.k === 'lost') bot.breaches.push([e.x, e.z]);
       if (opts.weak && e.k === 'msg' && e.tone === 'bad') log?.(`   ! ${e.text}`);
     }
     g.events.length = 0;

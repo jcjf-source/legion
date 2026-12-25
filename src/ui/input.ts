@@ -1,5 +1,5 @@
 import { N, inside } from '../sim/config';
-import type { Tool } from '../sim/sim';
+import { isZoned, type Tool } from '../sim/sim';
 import type { Host, UI } from './ui';
 
 const DRAG = new Set<Tool>(['road', 'avenue', 'zoneHome', 'zoneShop', 'zoneWork', 'wall', 'clear']);
@@ -36,7 +36,24 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
   const planTo = (x: number, y: number) => {
     const end = tile(x, y);
     if (!ui.tool || !start?.tile || !end) return null;
-    return host.sim.plan(ui.tool, ...(single() ? end : snap(start.tile)), ...snap(end));
+    if (!single()) {
+      const plan = host.sim.plan(ui.tool, ...snap(start.tile), ...snap(end));
+      // Snapping must not swallow a short road that would have been fine as drawn.
+      return plan.cost > 0 ? plan : host.sim.plan(ui.tool, ...start.tile, ...end);
+    }
+    const plan = host.sim.plan(ui.tool, ...end, ...end);
+    if (plan.tiles.some((t) => t.ok)) return plan;
+    // A thumb often lands one tile off. Use the closest tile beside it that would do, unless something was tapped on purpose.
+    const under = host.sim.structAt(...end);
+    if (under && !isZoned(under.kind)) return plan;
+    const p = rig().pick(x, y)!, near: [number, number, number][] = [];
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) near.push([Math.hypot(end[0] + dx + 0.5 - p.x, end[1] + dz + 0.5 - p.z), end[0] + dx, end[1] + dz]);
+    for (const [, a, b] of near.sort((a, b) => a[0] - b[0])) {
+      const other = inside(a, b) ? host.sim.plan(ui.tool, a, b, a, b) : null;
+      // It must not pull down a building nobody pointed at.
+      if (other?.tiles.some((t) => t.ok) && !other.tiles.some((t) => host.sim.structAt(t.x, t.z))) return other;
+    }
+    return plan;
   };
   const preview = (x: number, y: number) => {
     const p = planTo(x, y);
@@ -130,8 +147,8 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
   window.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === ' ' && !(e.target instanceof HTMLButtonElement) && !ui.busy) { e.preventDefault(); ui.togglePause(); }
-    if (e.key === 'Escape') ui.closeTray();
-    keys.add(e.key.toLowerCase());
+    if (e.key === 'Escape') ui.escape();
+    if (!ui.busy) keys.add(e.key.toLowerCase());
   });
   window.addEventListener('keyup', (e) => keys.delete(e.key.toLowerCase()));
   window.addEventListener('blur', () => keys.clear());

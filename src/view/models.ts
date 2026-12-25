@@ -469,7 +469,12 @@ export function makeModels(): Models {
     .crown(0, 0.66, 0, 0.3, 0.85, 0x558237, 1, 26).crown(0.21, 0.5, 0.1, 0.19, 0.85, 0x4b7531, 2, 13).crown(-0.18, 0.54, -0.13, 0.2, 0.85, 0x618f3e, 3, 13).build();
   m.birch = new Shape().prism(0, 0, 0, 0.035, 0.022, 0.7, 5, 0xddd8cb).crown(0, 0.86, 0, 0.2, 1.4, 0x8ea33c, 5, 20).crown(0.1, 0.6, 0.05, 0.14, 1.1, 0x7d9636, 6, 10).build();
   m.pineFar = new Shape().prism(0, 0.1, 0, 0.36, 0, 1.15, 4, 0x3a6a3b).build();
-  m.oakFar = new Shape().prism(0, 0.25, 0, 0.24, 0.32, 0.25, 5, 0x4b7531).prism(0, 0.5, 0, 0.32, 0.06, 0.38, 5, 0x5a8739).build();
+  // Crown and trunk without the caps nobody can see.
+  const oak = new Shape(), ring = (k: number, r: number, y: number, n: number) => [Math.sin((k / n) * 6.28318) * r, y, Math.cos((k / n) * 6.28318) * r];
+  for (let k = 0; k < 5; k++)
+    oak.quad(ring(k, 0.24, 0.25, 5), ring(k + 1, 0.24, 0.25, 5), ring(k + 1, 0.32, 0.5, 5), ring(k, 0.32, 0.5, 5), 0x4b7531).tri(ring(k, 0.32, 0.5, 5), ring(k + 1, 0.32, 0.5, 5), [0, 0.9, 0], 0x5a8739);
+  for (let k = 0; k < 3; k++) oak.quad(ring(k, 0.05, 0, 3), ring(k + 1, 0.05, 0, 3), ring(k + 1, 0.04, 0.3, 3), ring(k, 0.04, 0.3, 3), 0x5b3d2a);
+  m.oakFar = oak.build();
 
   m.ruin = ruin().build();
   m.rubble = rubble().build();
@@ -478,7 +483,9 @@ export function makeModels(): Models {
   m.car = new Shape().box(0, 0.035, 0, 0.14, 0.065, 0.3, 0xffffff).box(0, 0.1, -0.02, 0.12, 0.055, 0.16, 0x1d2a30)
     .box(0, 0.15, -0.02, 0.11, 0.012, 0.13, 0xffffff).box(0.045, 0.055, 0.152, 0.03, 0.025, 0.01, 0xfff0c8, 0xfff0c8, -5).box(-0.045, 0.055, 0.152, 0.03, 0.025, 0.01, 0xfff0c8, 0xfff0c8, -5)
     .box(0.045, 0.06, -0.152, 0.03, 0.02, 0.01, 0xff2418, 0xff2418, -3).box(-0.045, 0.06, -0.152, 0.03, 0.02, 0.01, 0xff2418, 0xff2418, -3)
-    .box(0, 0.015, 0.09, 0.15, 0.045, 0.05, 0x15181a).box(0, 0.015, -0.09, 0.15, 0.045, 0.05, 0x15181a).build();
+    .box(0, 0.015, 0.09, 0.15, 0.045, 0.05, 0x15181a).box(0, 0.015, -0.09, 0.15, 0.045, 0.05, 0x15181a)
+    // The dark underneath, standing in for a shadow that could not keep up
+    .quad([-0.1, -0.012, 0.18], [0.1, -0.012, 0.18], [0.1, -0.012, -0.18], [-0.1, -0.012, -0.18], 0x0b0c0e).build();
   return m;
 }
 

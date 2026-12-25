@@ -37,6 +37,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **A big city grows landmarks.** After the tenth siege, a city of 2,400 people can grow its best-placed buildings to a fourth level.
 - **Shops live on passing trade.** Spread them where many people can reach them by road.
 - **Charters** are lasting choices between two bonuses, offered after certain sieges.
+- **Start a siege early** from the siege bar when you feel ready. You are paid for the days you skip.
 - **Waste feeds the hive.** Industry and coal make the next siege bigger.
 - **Sectors** are claimed with outposts. The hive claims them too, and then attacks from there.
 

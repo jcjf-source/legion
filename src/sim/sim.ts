@@ -4,7 +4,7 @@ import {
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
   SIEGE_GAP_DAYS, SECOND_GAP_DAYS, SIEGE_TIMEOUT, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
   WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
-  siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, type Omen,
+  siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, PRONG_EVERY, type Omen,
   RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD_UPGRADES, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
 } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
@@ -42,7 +42,9 @@ export interface SiegeReport {
   n: number;
   killed: number;
   sent: number;
+  /** Buildings lost, and walls and gates lost, which cost no reward. */
   lost: number;
+  walls: number;
   lostPeople: number;
   before: Record<Trait, number>;
   after: Record<Trait, number>;
@@ -194,11 +196,11 @@ export class Sim {
   private alarm = 1; // share of the hall's health at which the next alarm sounds
   private hurried = false; // this siege was called well before its time
   private mix: Record<Trait, number> = { climb: 0, shell: 0, run: 0, ground: 0 };
-  private prong = -1; // tile where the second half of a two-pronged siege comes in
+  private prong = -1; // tile where the second part of a two-pronged siege comes in
   /** Time ran out with much of the horde alive, so it is making straight for the hall. */
   rushing = false;
   private aimAt = { x: 0, z: 0, until: -1, ready: -1 };
-  private tally = { sent: 0, killed: 0, lost: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
+  private tally = { sent: 0, killed: 0, lost: 0, walls: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
   /** Seconds that towers with a target in mind spent out of ammo this siege. */
   dry = 0;
   report: SiegeReport | null = null;
@@ -542,7 +544,7 @@ export class Sim {
     for (const [i, level] of u.raised) {
       const s = this.structAt(i % N, (i / N) | 0);
       if (s && s.level > level) this.setLevel(s, level);
-      else back = 0;
+      else back -= u.cost / u.raised.length;
     }
     for (const i of u.gates) {
       const s = this.structAt(i % N, (i / N) | 0);
@@ -654,6 +656,23 @@ export class Sim {
     return '';
   }
 
+  /** Improves a tower and every other like it, as far as the money goes, as one thing to undo. Returns how many. */
+  improveAll(s: Struct): number {
+    const { kind, level } = s, before = this.undoSteps, raised: [number, number][] = [];
+    const like = this.structs.filter((o): o is Struct => !!o && o !== s && o.kind === kind && o.level === level);
+    let cost = 0;
+    this.undoSteps = [];
+    for (const o of [s, ...like]) {
+      const price = this.towerCost(o);
+      if (this.improve(o)) break;
+      cost += price;
+      raised.push([idx(o.x, o.z), level]);
+    }
+    this.undoSteps = before;
+    if (raised.length) this.remember({ what: `${raised.length} ${KINDS[kind].name.toLowerCase()} ${raised.length > 1 ? 'upgrades' : 'upgrade'}`, cost, built: [], raised, roads: [], zones: [], gates: [], razed: [] });
+    return raised.length;
+  }
+
   range(s: Struct): number {
     if (!isWeapon(s.kind)) return 0;
     const step = s.kind === 'mortar' ? 2 : 1;
@@ -742,6 +761,7 @@ export class Sim {
     if (why) return why;
     this.money -= MARCH_COST;
     this.hive.open = true;
+    this.undoSteps = [];
     this.touch();
     this.say('The Maw is open. Run a road in and bring your towers up to the heart.', 'good');
     return '';
@@ -807,7 +827,26 @@ export class Sim {
   private magazine(k: 'gun' | 'mortar') { return MAGAZINE[k] * (this.techs.has('magazines') ? 1.6 : 1); }
 
   get rebuildCost() {
-    return this.lost.reduce((n, l) => n + this.spent(l.kind, l.level ?? 1, REBUILD_UPGRADES), 0);
+    const seen = new Set<number>();
+    let n = 0;
+    for (const l of this.lost) {
+      const i = idx(l.x, l.z);
+      if (seen.has(i) || !this.canRebuild(l)) continue;
+      seen.add(i);
+      n += this.spent(l.kind, l.level ?? 1, REBUILD_UPGRADES);
+    }
+    return n;
+  }
+
+  /** Whether the place where something stood is still free for it. */
+  private canRebuild(l: Lost): boolean {
+    const { size } = KINDS[l.kind];
+    for (let dz = 0; dz < size; dz++)
+      for (let dx = 0; dx < size; dx++) {
+        const s = this.structAt(l.x + dx, l.z + dz);
+        if ((s && !isZoned(s.kind)) || (this.road[idx(l.x + dx, l.z + dz)] && l.kind !== 'gate')) return false;
+      }
+    return !this.groundProblem(l.x, l.z);
   }
 
   /** Puts back defences and power lost in earlier attacks, as far as the money goes. */
@@ -816,13 +855,7 @@ export class Sim {
     const left: Lost[] = [];
     for (const l of this.lost) {
       const def = KINDS[l.kind], level = l.level ?? 1, cost = this.spent(l.kind, level, REBUILD_UPGRADES);
-      let free = true;
-      for (let dz = 0; dz < def.size; dz++)
-        for (let dx = 0; dx < def.size; dx++) {
-          const s = this.structAt(l.x + dx, l.z + dz);
-          if ((s && !isZoned(s.kind)) || (this.road[idx(l.x + dx, l.z + dz)] && l.kind !== 'gate')) free = false;
-        }
-      if (!free || this.groundProblem(l.x, l.z)) continue;
+      if (!this.canRebuild(l)) continue;
       if (this.money < cost) { left.push(l); continue; }
       for (let dz = 0; dz < def.size; dz++)
         for (let dx = 0; dx < def.size; dx++) {
@@ -1059,7 +1092,7 @@ export class Sim {
   /** What is special about the next siege, or the one under way. Each run of four uses every kind once, in an order set by the seed. */
   get omen(): Omen | null {
     const n = this.siege + 1, late = n % BIG_EVERY === 3;
-    if (this.rage || this.raging || this.won || n < OMEN_FROM || (!late && n % BIG_EVERY !== 1)) return null;
+    if ((this.attacking ? this.raging : this.rage) || this.won || n < OMEN_FROM || (!late && n % BIG_EVERY !== 1)) return null;
     const slot = (Math.floor(n / BIG_EVERY) - 1) * 2 + +late, round = slot >> 2;
     const order = OMENS.map((o, i) => ({ o, at: hash01(this.seed * 101 + round * 17 + i) })).sort((a, b) => a.at - b.at);
     return order[slot % OMENS.length].o;
@@ -1068,7 +1101,7 @@ export class Sim {
   /** Name of the next siege, or the one under way. '' when it is an ordinary one. */
   get nextName(): string {
     if (this.won) return '';
-    if (this.rage || this.raging) return 'Fury of the hive';
+    if (this.attacking ? this.raging : this.rage) return 'Fury of the hive';
     return this.omen?.name ?? ((this.siege + 1) % BIG_EVERY === 0 ? 'Great siege' : '');
   }
 
@@ -1077,7 +1110,12 @@ export class Sim {
     return !this.attacking && !this.won && !this.rage && this.nextSiege - this.time >= CLEAN_PAY.earlyShare * SIEGE_GAP_DAYS * DAY;
   }
 
-  /** Where the second half of a two-pronged siege comes in: a walkable tile on the west or south edge, or -1. */
+  /** The income the city would have earned in the days skipped by calling the next siege now. */
+  get earlyIncome(): number {
+    return this.attacking || this.won ? 0 : Math.round(Math.max(0, this.income) * Math.max(0, this.nextSiege - this.time) / DAY);
+  }
+
+  /** Where the second part of a two-pronged siege comes in: a walkable tile on the west or south edge, or -1. */
   private flank(): number {
     const west = hash01(this.seed * 13 + this.siege) < 0.5;
     for (const w of [west, !west])
@@ -1151,7 +1189,7 @@ export class Sim {
   private spawn(n: number, breaker = false) {
     const nests = this.nests();
     for (let k = 0; k < n && this.count < MAX_CREATURES; k++) {
-      const flanker = this.attacking && this.prong >= 0 && this.nextCid % 2 === 0;
+      const flanker = this.attacking && this.prong >= 0 && this.nextCid % PRONG_EVERY === 0;
       let [sx, sz] = sectorCentre(nests[this.rng.int(nests.length)]);
       if (flanker) { sx = (this.prong % N) + 0.5; sz = ((this.prong / N) | 0) + 0.5; }
       const a = this.rng.next() * Math.PI * 2, r = Math.sqrt(this.rng.next()) * (flanker ? 2 : 5);
@@ -1178,6 +1216,7 @@ export class Sim {
     if (this.attacking || this.over || this.won) return;
     const omen = this.omen, name = this.nextName;
     this.hurried = this.early;
+    this.money += this.earlyIncome;
     this.alarm = 1;
     this.spawnLeft = size ?? this.nextSize;
     this.prong = omen?.id === 'prongs' ? this.flank() : -1;
@@ -1190,7 +1229,7 @@ export class Sim {
     this.undoSteps = [];
     this.spawnWait = 0;
     // Scouts still on the map count as part of the siege.
-    this.tally = { sent: this.spawnLeft + this.count, killed: 0, lost: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
+    this.tally = { sent: this.spawnLeft + this.count, killed: 0, lost: 0, walls: 0, people: 0, walled: 0, damage: { gun: 0, arc: 0, mortar: 0 } };
     this.dry = 0;
     const usual = Math.floor(this.spawnLeft / BREAKER_EVERY) * (this.siege + 1 === BREAKOUT ? LAST_STAND : 1), old = this.siege + 1 >= BREAKER_FROM;
     this.breakers = omen?.id === 'beasts' ? Math.max(old ? BEASTS : 2, usual * BEASTS) : old ? Math.max(+((this.siege + 1) % BIG_EVERY === 0), usual) : 0;
@@ -1232,6 +1271,7 @@ export class Sim {
   private endSiege(left = 0) {
     const name = this.nextName;
     this.attacking = false;
+    this.undoSteps = [];
     this.siege++;
     this.nextSiege = this.time + (this.rage ? HEART_PAUSE : (this.siege === 1 ? SECOND_GAP_DAYS : SIEGE_GAP_DAYS) * DAY);
     this.scouted = false;
@@ -1259,7 +1299,7 @@ export class Sim {
     const share = this.tally.sent ? this.tally.walled / this.tally.sent : 0;
     this.learn(share, this.tally.damage);
     this.report = {
-      n: this.siege, killed: this.tally.killed, sent: this.tally.sent, lost: this.tally.lost, lostPeople: this.tally.people,
+      n: this.siege, killed: this.tally.killed, sent: this.tally.sent, lost: this.tally.lost, walls: this.tally.walls, lostPeople: this.tally.people,
       before: { climb, shell, run, ground }, after: { climb: h.climb, shell: h.shell, run: h.run, ground: h.ground },
       wallShare: share, damage: { ...this.tally.damage }, heart: this.raging,
       name, left, pay, early: this.hurried, relief,
@@ -1404,7 +1444,7 @@ export class Sim {
       this.moveCreatures();
       this.fire();
     }
-    if (this.attacking && this.spawnLeft <= 0 && this.count === 0) this.endSiege();
+    if (this.attacking && this.spawnLeft <= 0 && this.count === 0 && !this.over) this.endSiege();
   }
 
   private repair(share: number) {
@@ -1539,7 +1579,9 @@ export class Sim {
       this.alarm = this.alarm === 1 ? 0.5 : 0;
     }
     if (s.hp > 0) return;
-    this.tally.lost++;
+    // Walls are there to be knocked down, so they are counted apart.
+    if (isBarrier(s.kind)) this.tally.walls++;
+    else this.tally.lost++;
     if (s.kind === 'home') this.tally.people += this.residents(s);
     this.emit({ k: 'lost', kind: s.kind, x: s.x, z: s.z, size: s.size });
     this.removeStruct(s);
@@ -1653,7 +1695,7 @@ export class Sim {
       if (s.t > 0) continue;
       this.shells.splice(k, 1);
       const w = WEAPONS.mortar;
-      for (const i of this.nearest(s.x, s.z, w.splash * (this.techs.has('powder') ? 1.3 : 1), 0, this.hits, 200)) this.wound(i, s.damage, 'mortar');
+      for (const i of this.nearest(s.x, s.z, w.splash * (this.techs.has('powder') ? 1.3 : 1), 0, this.hits, w.targets)) this.wound(i, s.damage, 'mortar');
       this.emit({ k: 'boom', x: s.x, z: s.z });
     }
     for (let i = this.count - 1; i >= 0; i--) {
@@ -1683,6 +1725,8 @@ export class Sim {
   }
 
   static load(d: SaveData): Sim {
+    // A damaged save is better refused than played as a town with no hall or no money.
+    if (![d.seed, d.time, d.money, d.siege, d.nextSiege].every(Number.isFinite) || !d.structs.some(([kind]) => kind === 'hall')) throw new Error('The save is damaged');
     const g = new Sim(d.seed, false);
     g.rng.state = d.rng;
     g.time = d.time;

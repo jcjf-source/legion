@@ -208,6 +208,8 @@ export class HordeView {
           base = tone(base);
           vec3 hot = mix(mix(mix(vec3(1.0, 0.09, 0.3), vec3(1.0, 0.55, 0.08), climber), vec3(0.15, 0.7, 1.0), shelled), vec3(1.0, 0.25, 0.03), runner);
           hot = mix(hot, vec3(0.15, 1.0, 0.5), copper);
+          // A heap of them only reads if neighbours differ, so each has its own shade.
+          base *= 0.68 + 0.64 * fract(look.x * 7.31);
           vBase = base; vHot = hot; vW = w; vN = nn; vO = p; vON = normal; vGlow = glow; vTurn = vec2(c, n);
           vec4 m = viewMatrix * vec4(w, 1.0);
           vD = -m.z;
@@ -231,11 +233,13 @@ export class HordeView {
             rough = 0.2 + t.y * 0.6;
           }
           if (!gl_FrontFacing) n = -n;
-          float shade = cloudShade(vW.xz), sun = max(0.0, dot(n, uSunDir)), low = smoothstep(0.0, 0.3, vO.y) * 0.65 + 0.35;
+          float shade = cloudShade(vW.xz), sun = max(0.0, dot(n, uSunDir)), low = smoothstep(0.04, 0.34, vO.y) * 0.84 + 0.16;
+          low = mix(low, 1.0, uBands * 0.6);
           vec3 lamp = lampLight(vec3(vW.x, 0.1, vW.z));
           // Under a searchlight or a blast they should brighten, not bleach.
           lamp /= 1.0 + dot(lamp, vec3(0.45));
-          vec3 c = base * (uSkyCol * (0.7 + 0.3 * n.y) * low + uSunCol * step3(sun * shade) + lamp * (0.8 + 0.4 * n.y));
+          // Bellies and legs stay dark whatever shines on the crowd, which cuts every back out from the one behind.
+          vec3 c = base * low * (uSkyCol * (0.7 + 0.3 * n.y) + uSunCol * step3(sun * shade) + lamp * (0.6 + 0.6 * n.y));
           float fres = 0.05 + 0.95 * pow(1.0 - max(dot(n, eye), 0.0), 5.0);
           if (uFine > 0.5) {
             float hit = max(dot(n, normalize(eye + uSunDir)), 0.0), tight = mix(120.0, 14.0, rough);
@@ -243,9 +247,11 @@ export class HordeView {
             shine += uSunCol * pow(hit, tight) * tight * 0.12 * sun * shade;
             c += shine * fres * (1.0 - rough * 0.5) * body * (1.0 - uBands);
           }
-          c += pow(1.0 - abs(dot(n, eye)), 3.0) * (uSkyCol * 0.55 + uSunCol * 0.08 + vHot * 0.13) * body;
-          c += vHot * vGlow * (0.7 + uNight * 2.6) * (0.75 + 0.25 * sin(uTime * 5.0 + vO.z * 3.0));
-          gl_FragColor = vec4(withFog(c, vD), 1.0);
+          c += pow(1.0 - abs(dot(n, eye)), 3.0) * (uSkyCol * 0.42 + uSunCol * 0.08 + vHot * 0.13) * body * low;
+          // Seams smoulder, eyes burn.
+          c += vHot * vGlow * min(1.0, vGlow + 0.1) * (0.7 + uNight * 2.6) * (0.75 + 0.25 * sin(uTime * 5.0 + vO.z * 3.0));
+          // Alpha above 1 marks a creature, so the comic style can go easy on its outlines there.
+          gl_FragColor = vec4(withFog(c, vD), 1.5);
         }`,
     });
 
@@ -267,20 +273,23 @@ export class HordeView {
    * `alpha` is how far we are between the last two game steps. `rich` is the share of the detailed models
    * to use, 0 to 1, and the closest creatures get them. Below 0 nobody does, not even breakers.
    */
-  update(alpha: number, dt: number, scale: number, visible: boolean, rich: number, eye: THREE.Vector3, sees: (x: number, z: number, margin: number) => boolean) {
+  update(alpha: number, dt: number, scale: number, visible: boolean, rich: number, eye: THREE.Vector3, walls: Float64Array) {
     const { sim, near, far, away, fine, bins } = this, n = sim.count;
     this.group.visible = visible && n > 0;
     if (!this.group.visible) return;
     this.uniforms.uScale.value = scale;
     const k = Math.min(1, dt * 9), margin = 1 + scale * 0.5, TURN = Math.PI * 2;
+    const ex = eye.x, ez = eye.z, up = eye.y * eye.y;
     let lo = Infinity, hi = 0, shown = 0;
-    for (let i = 0; i < n; i++) {
+    everyone: for (let i = 0; i < n; i++) {
       const x = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha, z = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
       // Out of sight costs nothing. Breakers are big enough to reach in from further off.
-      if (!sees(x, z, sim.breed[i] === 4 ? margin + 2 : margin)) { away[i] = -1; this.ids[i] = -1; continue; }
+      const m = sim.breed[i] === 4 ? margin + 2 : margin;
+      for (let p = 0; p < 24; p += 4)
+        if (walls[p] * x + walls[p + 1] * 0.5 + walls[p + 2] * z + walls[p + 3] < -m) { away[i] = -1; this.ids[i] = -1; continue everyone; }
       const want = Math.atan2(sim.vx[i], sim.vz[i]);
       // Everyone's own idea of distance is a little off, so detail never ends in a clean line.
-      const d = Math.hypot(x - eye.x, eye.y, z - eye.z) * (0.94 + 0.12 * ((sim.cid[i] * 0.618034) % 1));
+      const d = Math.sqrt((x - ex) * (x - ex) + up + (z - ez) * (z - ez)) * (0.94 + 0.12 * ((sim.cid[i] * 0.618034) % 1));
       if (this.ids[i] !== sim.cid[i]) {
         this.ids[i] = sim.cid[i];
         this.yaw[i] = want;

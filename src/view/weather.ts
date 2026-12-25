@@ -121,7 +121,7 @@ export class Weather {
   /** Thickness of the haze near the ground. Low sun and night have more of it, so beams show when the light is best. */
   get air() {
     const low = 1 - smooth(0.35, 0.7, env.uSunDir.value.y);
-    return 0.006 + low * 0.008 + env.uNight.value * 0.004 + this.mist * 0.018 + this.rain * 0.005;
+    return 0.0035 + low * 0.0065 + env.uNight.value * 0.004 + this.mist * 0.018 + this.rain * 0.005;
   }
 
   draw(x: number, z: number, span: number, dist: number, share: number, layers: number) {

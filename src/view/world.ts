@@ -391,6 +391,7 @@ export class World {
     u.uLine.value = 0.12 + span * 0.0032;
     u.uTime.value = this.time;
     u.uPicked.value = this.picked;
+    env.uAfar.value = smooth(75, 130, span);
     const far = smooth(70, 105, span);
     u.uMassOn.value = far;
     this.massAge += dt;
@@ -402,7 +403,7 @@ export class World {
     // Creatures grow a little with distance so the front line stays readable at district zoom.
     const h = this.horde.uniforms;
     h.uWalk.value += game;
-    this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, this.quality === 'low' ? -1 : 1 - smooth(26, 34, span), rig.cam.position, rig.sees);
+    this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, this.quality === 'low' ? -1 : 1 - smooth(26, 34, span), rig.cam.position, rig.walls);
 
     this.effects.play(sim.events, span < 60, eye);
     this.effects.update(game, span < 75, eye, TIERS[this.quality].grass, this.still);

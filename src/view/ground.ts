@@ -38,7 +38,7 @@ export class Ground {
     this.land = new THREE.Mesh(geo, dress(new THREE.MeshStandardMaterial(), {
       key: 'land',
       uniforms: { uShore: { value: this.wet } },
-      fragHead: `uniform sampler2D uShore; ${BANK}`,
+      fragHead: `uniform sampler2D uShore; uniform float uAfar; ${BANK}`,
       frag: /* glsl */ `
         vec2 g = vW.xz;
         vec4 sp = texture2D(uSplat, g / ${N}.0);
@@ -47,8 +47,8 @@ export class Ground {
         fine = mix(fine, vec4(0.5), uFlat);
         mid = mix(mid, vec4(0.5), uFlat * 0.6);
         float up = abs(face.y);
-        vec3 grass = mix(vec3(0.13, 0.25, 0.05), vec3(0.3, 0.4, 0.09), smoothstep(0.25, 0.75, broad.r + (mid.r - 0.5) * 0.5));
-        grass = mix(grass, vec3(0.46, 0.4, 0.15), smoothstep(0.56, 0.8, broad.g + (mid.b - 0.5) * 0.35) * 0.75);
+        vec3 grass = mix(vec3(0.1, 0.23, 0.055), vec3(0.23, 0.36, 0.09), smoothstep(0.25, 0.75, broad.r + (mid.r - 0.5) * 0.5));
+        grass = mix(grass, vec3(0.42, 0.37, 0.16), smoothstep(0.58, 0.82, broad.g + (mid.b - 0.5) * 0.35) * 0.6);
         grass = mix(grass, vec3(0.05, 0.11, 0.035), smoothstep(0.25, 0.7, sp.r + (mid.g - 0.5) * 0.5));
         grass *= 0.68 + 0.64 * fine.b;
         vec3 dirt = vec3(0.3, 0.21, 0.12) * (0.7 + 0.6 * fine.r);
@@ -71,7 +71,7 @@ export class Ground {
         stone = mix(stone, vec3(0.34, 0.29, 0.22) * (0.7 + 0.6 * fine.r), (1.0 - smoothstep(0.4, 1.3, vW.y + mid.g * 0.6)) * 0.7);
         stone = mix(stone, vec3(0.11, 0.18, 0.05) * (0.6 + 0.8 * fine.b), smoothstep(0.55, 0.85, up + (mid.b - 0.5) * 0.5) * (1.0 - smoothstep(1.2, 3.2, vW.y)) * 0.85);
         snow = smoothstep(3.6, 5.2, vW.y + (mid.r - 0.5) * 2.4) * smoothstep(0.35, 0.6, up);
-        c = mix(c, mix(stone, vec3(0.86, 0.9, 0.98), snow), rock);
+        c = mix(c, mix(stone, mix(vec3(0.36, 0.42, 0.54), vec3(0.66, 0.7, 0.77), smoothstep(0.5, 0.95, up) * 0.7 + 0.3 * fine.g), snow), rock);
         }
         float sick = smoothstep(0.2, 0.75, sp.b + (mid.r - 0.5) * 0.5);
         if (sick > 0.0) {
@@ -102,7 +102,8 @@ export class Ground {
             bent = mix(bent, hide, sick);
             grain = mix(grain, 0.5 + 0.5 * k.x, sick);
           }
-          c *= mix(grain, 1.0, uFlat);
+          // From high up the grain is finer than a pixel and would weave a grid.
+          c *= mix(grain, 1.0, max(uFlat, uAfar));
         #endif
         rough = mix(mix(0.96, 0.82, rock), 0.94, sick);
         rough = mix(rough, 0.5, snow * rock);
@@ -372,9 +373,9 @@ export class Ground {
     this.ownerKey = owners;
     const op = this.owner.image.data as Uint8Array;
     sim.owners.forEach((o, i) => {
-      if (o === Owner.City) put(op, i, 0x35b0a0, 0.3);
+      if (o === Owner.City) put(op, i, 0x4fc7a8, 0.2);
       else if (o === Owner.Hive) put(op, i, 0xb02462, 0.42);
-      else put(op, i, 0xf2ecd8, 0.2);
+      else put(op, i, 0x1c2a3a, 0.4); // Nobody's land sits back, so your own stands out.
     });
     this.owner.needsUpdate = true;
   }

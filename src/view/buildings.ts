@@ -6,7 +6,7 @@ import { dress } from './env';
 import type { LightField } from './lightfield';
 import { COLORS as C, LOOKS, SINGLE_MODELS, makeModels } from './models';
 import { Shape, release } from './geometry';
-import { SURFACE_TABLE } from './surfaces';
+import { SURFACE, SURFACE_TABLE } from './surfaces';
 
 const TABLE = `const float KINDS[${SURFACE_TABLE.length * 5}] = float[](${SURFACE_TABLE.flat().map((v) => v.toFixed(3)).join(', ')});`;
 
@@ -14,10 +14,10 @@ const TABLE = `const float KINDS[${SURFACE_TABLE.length * 5}] = float[](${SURFAC
 export function litMaterial() {
   return dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
     key: 'lit',
-    vertHead: `attribute float glow, lit, surf; varying float vGlow; flat varying vec4 vSurf; flat varying vec3 vMade; ${TABLE}`,
+    vertHead: `attribute float glow, lit, surf; varying float vGlow; flat varying vec4 vSurf; flat varying vec4 vMade; ${TABLE}`,
     // `lit` carries two things: tens are eighths of the building's health gone, the rest is whether it has power.
-    vert: 'float hurt = floor(lit * 0.1 + 0.001); vGlow = glow * (lit - hurt * 10.0); int kind = int(surf + 0.5) * 5; vSurf = vec4(KINDS[kind], KINDS[kind + 1], KINDS[kind + 2], KINDS[kind + 3]); vMade = vec3(KINDS[kind + 4], hurt * 0.125, glow);',
-    fragHead: 'varying float vGlow; flat varying vec4 vSurf; flat varying vec3 vMade;',
+    vert: 'float hurt = floor(lit * 0.1 + 0.001); vGlow = glow * (lit - hurt * 10.0); int kind = int(surf + 0.5) * 5; vSurf = vec4(KINDS[kind], KINDS[kind + 1], KINDS[kind + 2], KINDS[kind + 3]); vMade = vec4(KINDS[kind + 4], hurt * 0.125, glow, fract(sin(dot(floor(instanceMatrix[3].xz), vec2(12.9898, 78.233))) * 4375.85));',
+    fragHead: 'varying float vGlow; flat varying vec4 vSurf; flat varying vec4 vMade;',
     frag: /* glsl */ `
       rough = vSurf.w;
       metal = vMade.x;
@@ -78,6 +78,12 @@ export function litMaterial() {
         #endif
         diffuseColor.rgb *= mix(1.0, worn, 1.0 - uFlat);
         diffuseColor.rgb *= 1.0 + flatTop * 0.18;
+        // Flat roofs are what the player sees most, so each is laid in its own stuff: tar, felt, tin, tile or pale stone.
+        if (flatTop > 0.0 && vSurf.x == ${SURFACE_TABLE[SURFACE.gravel][0].toFixed(1)}) {
+          float pick = vMade.w * 6.0;
+          vec3 roof = pick < 1.0 ? vec3(0.5, 0.56, 0.66) : pick < 2.0 ? vec3(2.0, 1.05, 0.72) : pick < 3.0 ? vec3(3.0, 2.85, 2.55) : pick < 4.0 ? vec3(1.05, 1.6, 1.15) : pick < 5.0 ? vec3(1.6, 1.9, 2.3) : vec3(1.1);
+          diffuseColor.rgb *= mix(vec3(1.0), roof, flatTop);
+        }
         mirror = uWet * flatTop * 0.3;
       }
       else totalEmissiveRadiance += diffuseColor.rgb * -vGlow * (0.25 + uNight * 1.9);
@@ -100,7 +106,7 @@ function leafMaterial() {
   return dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
     key: 'leaf',
     vertHead: 'uniform sampler2D uNoise; uniform float uTime; varying float vUp;',
-    fragHead: 'varying float vUp;',
+    fragHead: '#define SOFT\nvarying float vUp; uniform float uAfar;',
     vert: /* glsl */ `
       vUp = transformed.y;
       #ifdef USE_INSTANCING
@@ -115,6 +121,9 @@ function leafMaterial() {
         diffuseColor.rgb *= mix(t.x * 1.25, 1.0, uFlat);
       #endif
       diffuseColor.rgb *= 0.6 + 0.4 * smoothstep(0.0, 0.8, vUp);
+      // A wood seen from high up is one soft canopy, not a scatter of black specks.
+      bent = normalize(mix(bent, vec3(0.0, 1.0, 0.0), uAfar * 0.85));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.1, 0.2, 0.06), uAfar * 0.6);
       vec3 sight = normalize(vW - cameraPosition);
       totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 1.1, 0.4) * uSunCol * pow(max(dot(sight, uSunDir), 0.0), 2.0) * 0.55 * cloudShade(vW.xz);`,
   });
@@ -152,10 +161,11 @@ class Batch {
   }
   /** Window frames and the like, worth drawing only up close. */
   static trim = true;
-  private all: number[] = [];
+  private all = new Float32Array(16 * 20);
   begin() { this.n = 0; }
   add(m: THREE.Matrix4, tint: THREE.Color, lit: number) {
-    m.toArray(this.all, this.n * 20);
+    if (this.n * 20 >= this.all.length) { const old = this.all; this.all = new Float32Array(old.length * 2); this.all.set(old); }
+    this.all.set(m.elements, this.n * 20);
     tint.toArray(this.all, this.n * 20 + 16);
     this.all[this.n * 20 + 19] = lit;
     this.n++;
@@ -285,6 +295,7 @@ export class Buildings {
     }
     this.bornNow = -10;
     this.first = false;
+    for (const id of this.born.keys()) if (!this.parts.has(id)) this.born.delete(id);
     this.lift(now);
     for (const n of sim.nests()) {
       const [x, z] = sectorCentre(n);

@@ -110,7 +110,7 @@ export class Post {
         float puff = texture2D(uNoise, p.xz * 0.028 + vec2(uTime * 0.004, p.y * 0.03)).r * 1.3 + 0.2;
         float thick = uDense * exp(-max(p.y, 0.0) * 0.3) * puff * len;
         vec3 glow = texture2D(uLight, p.xz / ${N}.0).rgb * exp(-max(p.y, 0.0) * 0.8);
-        sum += clear * thick * (uSunCol * lit * lobe * 2.0 + uSkyCol * 0.16 + glow * 1.5);
+        sum += clear * thick * (uSunCol * lit * lobe * 2.0 + uSkyCol * 0.16 + glow * mix(0.25, 1.5, uNight));
         clear *= exp(-thick);
       }
       gl_FragColor = vec4(min(sum, vec3(6.0)), clear);
@@ -119,14 +119,15 @@ export class Post {
   private shine!: THREE.WebGLRenderTarget;
   private ao!: THREE.WebGLRenderTarget;
   private dpr = 1;
-  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook, shine, air; uniform float uAir, uShine, uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
+  private finish = this.pass(`uniform sampler2D tex, soft, glow, depth, nook, shine, air; uniform float uAir, uShine, uMoon, uExposure, uGlow, uFocus, uSeed, uNook, uInk, uDots, uContrast, uSaturation, uVignette, uGrain, uDot; uniform vec2 uClip, uPx, uHalf; uniform vec3 uLift, uShade, uLight; varying vec2 vUv;
     float far(vec2 p) { float d = texture2D(depth, p).r; return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
     vec3 film(vec3 x) {
       // Narkowicz fit of the ACES curve
       return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
     }
     void main() {
-      vec3 c = texture2D(tex, vUv).rgb;
+      vec4 seen = texture2D(tex, vUv);
+      vec3 c = seen.rgb;
       if (uNook > 0.0) {
         float a = (texture2D(nook, vUv + uHalf).r + texture2D(nook, vUv - uHalf).r + texture2D(nook, vUv + vec2(uHalf.x, -uHalf.y)).r + texture2D(nook, vUv + vec2(-uHalf.x, uHalf.y)).r) * 0.25;
         // Leave anything that shines alone.
@@ -157,6 +158,8 @@ export class Post {
         float h = 1.0 / far(vUv + vec2(uPx.x, 0.0)) + 1.0 / far(vUv - vec2(uPx.x, 0.0)) - 2.0 * m;
         float v = 1.0 / far(vUv + vec2(0.0, uPx.y)) + 1.0 / far(vUv - vec2(0.0, uPx.y)) - 2.0 * m;
         ink = smoothstep(0.0022, 0.0065, (abs(h) + abs(v)) / m) * uInk;
+        // A crowd inked in full is one black blot.
+        ink *= 1.0 - 0.6 * smoothstep(1.05, 1.4, seen.a);
         // Glowing eyes and muzzle flashes stay bright inside a dark crowd.
         ink *= 1.0 - smoothstep(0.7, 1.5, max(c.r, max(c.g, c.b)));
       }
@@ -171,6 +174,8 @@ export class Post {
       c = film(c);
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c = mix(vec3(l), c, 1.16 * uSaturation);
+      // By moonlight only what is lit keeps its colour. The rest falls to slate blue, so fires and creatures own the hues.
+      c = mix(c, l * vec3(0.82, 1.0, 1.42), uMoon * (1.0 - smoothstep(0.03, 0.3, max(c.r, l * 1.4))));
       c = mix(vec3(0.18), c, uContrast) + uShade * (1.0 - l) * (1.0 - l);
       c += uLift * (1.0 - l) * (1.0 - l) * 0.28;
       c = pow(max(c, 0.0), vec3(1.0 / 2.2));
@@ -185,7 +190,7 @@ export class Post {
       gl_FragColor = vec4(c, 1.0);
     }`, {
     tex: { value: null }, soft: { value: null }, glow: { value: null }, uExposure: { value: 1 }, uGlow: { value: 0.5 },
-    depth: { value: null }, nook: { value: null }, shine: { value: null }, air: { value: null }, uAir: { value: 0 }, uShine: { value: 0 }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
+    depth: { value: null }, nook: { value: null }, shine: { value: null }, air: { value: null }, uAir: { value: 0 }, uMoon: { value: 0 }, uShine: { value: 0 }, uNook: { value: 0 }, uInk: { value: 0 }, uDots: { value: 0 }, uDot: { value: 4 }, uContrast: { value: 1 }, uSaturation: { value: 1 }, uVignette: { value: 1 }, uGrain: { value: 0 },
     uClip: { value: new THREE.Vector2() }, uPx: { value: new THREE.Vector2() }, uHalf: { value: new THREE.Vector2() }, uShade: { value: new THREE.Vector3() }, uLight: { value: new THREE.Vector3(1, 1, 1) },
     uFocus: { value: 0 }, uSeed: { value: 0 }, uLift: { value: new THREE.Color() },
   });
@@ -312,6 +317,7 @@ export class Post {
     f.uLift.value.copy(o.lift);
     f.uFocus.value = Math.min(1, o.focus * st.focus);
     f.uGlow.value = o.glow * st.glow;
+    f.uMoon.value = st.moon * env.uNight.value;
     f.uSeed.value = (f.uSeed.value + 1.7) % 61;
     this.blit(r, this.finish, null);
     return scene3d;

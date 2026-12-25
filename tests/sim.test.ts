@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, idx, sectorCentre } from '../src/sim/config';
+import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
 import { Sim, isZoned, type Struct } from '../src/sim/sim';
 import { build, play, run } from './bot';
@@ -107,7 +107,8 @@ describe('the horde', () => {
       build(g, z % 3 ? (x % 4 === 3 ? 'arc' : 'gun') : 'mortar', hx + x, hz + z);
     for (let k = 0; k < 4; k++) build(g, 'coal', hx - 8 + k * 3, hz + 7);
     build(g, 'road', hx - 8, hz + 9, hx + 2, hz + 9);
-    g.callSiege(130);
+    // As many as these ten plain towers can beat: what is tested is the lesson, not the balance.
+    g.callSiege(80);
     let guard = 0;
     while (g.attacking && !g.over && guard++ < 300) run(g, 1);
     expect(g.over).toBe(false);
@@ -141,6 +142,14 @@ test('a sensible player survives the first three sieges', { timeout: 60000 }, ()
   const g = play(7, 3, { defend: true, walls: true });
   expect(g.over).toBe(false);
   expect(g.owners[HOME_SECTOR]).toBe(Owner.City);
+});
+
+test.each([7, 21, 99])('seed %i: fourteen level 3 towers and then nothing is not enough past siege 16', { timeout: 180000 }, (seed) => {
+  const g = play(seed, 17, { defend: true, walls: false, idle: 14 });
+  expect(g.over).toBe(true);
+  // It falls in the siege after the last one survived, and not before the hive has grown up.
+  expect(g.siege + 1).toBeLessThanOrEqual(16);
+  expect(g.siege + 1).toBeGreaterThan(8);
 });
 
 /** A town with one long street and all the money it needs. */
@@ -509,10 +518,12 @@ describe('sieges', () => {
     expect(routes).toHaveLength(2);
     const from = routes[1][0], x = from % N, z = Math.floor(from / N);
     expect(x < 4 || z > N - 5).toBe(true);
-    g.callSiege(100);
+    // Big enough that the first tick alone brings thirty.
+    g.callSiege(1800);
     g.tick();
+    expect(g.count).toBe(30);
     const near = [...Array(g.count).keys()].filter((i) => Math.hypot(g.cx[i] - x, g.cz[i] - z) < 5).length;
-    expect(near / g.count).toBeCloseTo(0.5, 1);
+    expect(near / g.count).toBeCloseTo(1 / PRONG_EVERY, 1);
   });
 
   test('a horde that runs out of time goes for the hall, and the siege still ends', () => {
@@ -676,4 +687,80 @@ test('better towers cost more to keep, and a costly siege brings a plain warning
   (g as any).tally.lost = 20;
   for (let k = 0; k < 6000 && g.attacking; k++) { g.events.length = 0; g.tick(); g.chp.fill(0); }
   expect(g.events.some((e) => e.k === 'msg' && e.text.includes('cost 20 buildings'))).toBe(true);
+});
+
+describe('third round fixes', () => {
+  test('walls lost do not touch the reward, but are reported', () => {
+    const g = rich();
+    build(g, 'wall', hx + 13, hz - 6);
+    g.callSiege(1);
+    (g as any).hurt(find(g, 'wall')[0], 1e9);
+    slay(g);
+    expect([g.report!.lost, g.report!.walls]).toEqual([0, 1]);
+    expect(g.report!.pay).toBeGreaterThan(0);
+  });
+
+  test('calling a siege early pays the income of the days skipped', () => {
+    const g = new Sim(7);
+    run(g, 1);
+    const due = g.earlyIncome, was = g.money;
+    expect(due).toBeCloseTo((g.income * (g.nextSiege - g.time)) / DAY, -1);
+    expect(due).toBeGreaterThan(0);
+    g.callSiege();
+    expect(g.money).toBe(was + due);
+    expect(g.earlyIncome).toBe(0);
+  });
+
+  test('improving all like towers is one step to undo, and stops when the money does', () => {
+    const g = rich();
+    for (let k = 0; k < 3; k++) build(g, 'gun', hx - 6 + k * 2, hz + 4);
+    const guns = find(g, 'gun'), was = g.money;
+    expect(g.improveAll(guns[0])).toBe(guns.length);
+    g.undo();
+    expect(g.money).toBe(was);
+    expect(guns.every((s) => s.level === 1)).toBe(true);
+    g.money = g.towerCost(guns[1]) * 1.5;
+    expect(g.improveAll(guns[1])).toBe(1);
+    expect(guns[1].level).toBe(2);
+  });
+
+  test('nothing built during a siege can be sold back in full after it', () => {
+    const g = rich();
+    g.callSiege(1);
+    build(g, 'gun', hx - 6, hz + 4);
+    expect(g.canUndo).toBe(true);
+    slay(g);
+    expect(g.canUndo).toBe(false);
+  });
+
+  test('the rebuild price is what rebuilding costs', () => {
+    const g = rich();
+    for (let k = 0; k < 2; k++) {
+      build(g, 'gun', hx - 6, hz + 4);
+      (g as any).hurt(g.structAt(hx - 6, hz + 4), 1e9);
+    }
+    const price = g.rebuildCost, was = g.money;
+    expect(price).toBe(KINDS.gun.cost);
+    expect(g.rebuild()).toBe(1);
+    expect(g.money).toBe(was - price);
+    expect(g.rebuildCost).toBe(0);
+  });
+
+  test('a heart that breaks mid siege does not rename the siege under way', () => {
+    const g = late();
+    g.hive.open = true;
+    g.callSiege(5);
+    const was = g.nextName;
+    (g as any).breakHeart();
+    expect(g.nextName).toBe(was);
+    slay(g);
+    expect(g.nextName).toBe('Fury of the hive');
+  });
+
+  test('a damaged save is refused', () => {
+    const d = new Sim(7).save();
+    expect(() => Sim.load({ ...d, money: undefined as never })).toThrow();
+    expect(() => Sim.load({ ...d, structs: d.structs.filter(([k]) => k !== 'hall') })).toThrow();
+    expect(Sim.load(d).money).toBe(d.money);
+  });
 });
