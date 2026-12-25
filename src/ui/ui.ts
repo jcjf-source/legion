@@ -867,7 +867,7 @@ export class UI {
       ${sim.nextName && !sim.won ? `<p><b>${sim.attacking ? 'Now' : 'Coming next'}: ${sim.nextName}.</b> ${sim.omen?.text ?? 'Bigger than usual.'}</p>` : ''}      <p>${sim.hive.note}</p>
       <p><b>Specially bred for the next horde</b></p>${this.traits(sim.hive) || '<p>Nothing special yet.</p>'}
       <p>Climbers cross walls. Shellbacks shrug off guns. Runners outpace mortars. Grounded ones ignore most of an arc tower. Share the work evenly and it learns nothing.</p>
-      <p>${sim.attacking ? 'This siege brought' : 'The next siege brings'} about ${(sim.attacking ? sim.progress.sent : sim.nextSize).toLocaleString('en')} creatures. Your city\u2019s waste adds ${extra}% to that.</p>
+      <p>${sim.attacking ? 'This siege brought' : 'The next siege brings'} about ${(sim.attacking ? sim.progress.sent : sim.nextSize).toLocaleString('en')} creatures. Your city\u2019s waste adds ${extra}% to that.${!sim.attacking && sim.gorged >= 0.05 ? ` It is still full from the last siege, so ${Math.round(sim.gorged * 100)}% stay home.` : ''}</p>
       <div class="actions"><button class="btn" data-m="close">Back to the city</button>
       ${sim.attacking || sim.won ? '' : `<button class="btn plain" data-m="now">Start the siege now${sim.earlyIncome ? `, get ${money(sim.earlyIncome)}` : ''}</button>`}</div>`, () => {
       this.closeModal();

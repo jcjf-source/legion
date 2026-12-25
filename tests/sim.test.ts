@@ -425,7 +425,7 @@ describe('money', () => {
     g.improve(gun);
     expect(g.refund(gun)).toBe((KINDS.gun.cost + up * 3) / 2);
     (g as any).hurt(gun, 1e9);
-    expect(g.rebuildCost).toBe(KINDS.gun.cost + (up * 3) / 2);
+    expect(g.rebuildCost).toBe((KINDS.gun.cost + up * 3) / 2);
     const copy = Sim.load(JSON.parse(JSON.stringify(g.save())));
     expect(copy.rebuild()).toBe(1);
     expect(find(copy, 'gun')[0].level).toBe(3);
@@ -742,7 +742,7 @@ describe('third round fixes', () => {
       (g as any).hurt(g.structAt(hx - 6, hz + 4), 1e9);
     }
     const price = g.rebuildCost, was = g.money;
-    expect(price).toBe(KINDS.gun.cost);
+    expect(price).toBe(KINDS.gun.cost / 2);
     expect(g.rebuild()).toBe(1);
     expect(g.money).toBe(was - price);
     expect(g.rebuildCost).toBe(0);
@@ -846,14 +846,14 @@ describe('timber and stone', () => {
   test('stores over half full pay for up to half of rebuilding', () => {
     const g = rich(), gun = find(g, 'gun')[0];
     (g as any).hurt(gun, 1e9);
-    // Half of a $300 gun tower is 12 loads at $12 each.
-    expect(g.rebuildCost).toBe(300 - 12 * 12);
+    // A $300 gun tower costs $150 to rebuild, and half of that is 6 loads at $12 each.
+    expect(g.rebuildCost).toBe(150 - 6 * 12);
     const cash = g.money, held = g.timber + g.stone;
     g.rebuild();
-    expect([g.money, g.timber + g.stone]).toEqual([cash - 156, held - 12]);
+    expect([g.money, g.timber + g.stone]).toEqual([cash - 78, held - 6]);
     (g as any).hurt(find(g, 'gun')[0], 1e9);
     g.timber = g.stone = g.room / 2;
-    expect(g.rebuildCost).toBe(300);
+    expect(g.rebuildCost).toBe(150);
   });
 
   test('a lost site can be rebuilt for half its price', () => {
@@ -942,4 +942,18 @@ describe('timber and stone', () => {
     expect([...again.terrain]).toEqual([...old.terrain]);
     expect(again.timber).toBe(old.timber);
   });
+});
+
+test('a hive that has just wrecked a grown city sends a smaller horde next', () => {
+  const g = late(), full = g.nextSize;
+  g.callSiege(1);
+  (g as any).tally.lost = 300;
+  g.chp.fill(0);
+  for (let n = 0; n < 400 && g.attacking; n++) { g.chp.fill(0); g.tick(); }
+  expect(g.gorged).toBeCloseTo(0.4);
+  expect(Sim.load(JSON.parse(JSON.stringify(g.save()))).gorged).toBeCloseTo(0.4);
+  const plump = g.nextSize;
+  g.gorged = 0;
+  expect(plump / g.nextSize).toBeCloseTo(0.6, 1);
+  expect(full).toBeGreaterThan(0);
 });

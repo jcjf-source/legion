@@ -245,6 +245,11 @@ export const SIEGE_GAP_DAYS = 10;
 export const gapDays = (survived: number) => FIRST_GAPS[survived] ?? SIEGE_GAP_DAYS;
 /** Sieges it takes before the city's waste swells the horde in full, so growing early is not punished. */
 export const WASTE_RAMP = 5;
+/**
+ * A hive that has just feasted on a city sends fewer next time, so one lost siege does not lead to the next. It starts
+ * once a town that was simply neglected has already fallen. Losses up to `from` do not count, and `per` more is a full meal.
+ */
+export const GORGE = { after: 16, from: 25, per: 200, most: 0.4 };
 export const SIEGE_TIMEOUT = 220; // seconds before the last few creatures slink home
 export const STRAGGLERS = 0.1; // if more of the horde than this is left by then, it makes for the hall instead
 export const RUSH_TIME = 120; // seconds that last rush may take, so a siege always ends
@@ -253,13 +258,14 @@ const TOUGH = [[0, 2, 0.2], [2, 4, 0.5], [4, 6, 1.1], [6, 9, 1.55], [9, BREAKOUT
 /** Health of the whole horde, in multiples of CREATURE.hp. It toughens fast at first, and slowly once numbers do the work. */
 export const siegeHealth = (survived: number) =>
   TOUGH.reduce((hp, [from, to, step]) => hp + step * Math.max(0, Math.min(survived, to) - from), 1);
-/** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently once the city breaks out. */
-export const HORDE = { first: 34, young: 1.26, youngUntil: 9, grown: 1.065, old: 1.01 };
+/** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently from the fourteenth, and again once the city breaks out. */
+export const HORDE = { first: 34, young: 1.26, youngUntil: 9, grown: 1.065, grownUntil: 14, steady: 1.03, old: 1.01 };
 /** The first few hordes are smaller still, while a town is finding its feet. */
 const EASE = [0.5, 0.7, 0.85, 0.95];
 export const siegeBase = (n: number) =>
   Math.round((EASE[n - 1] ?? 1) * HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
-    * Math.pow(HORDE.grown, Math.max(0, Math.min(n, BREAKOUT) - HORDE.youngUntil))
+    * Math.pow(HORDE.grown, Math.max(0, Math.min(n, HORDE.grownUntil) - HORDE.youngUntil))
+    * Math.pow(HORDE.steady, Math.max(0, Math.min(n, BREAKOUT) - HORDE.grownUntil))
     * Math.pow(HORDE.old, Math.max(0, n - BREAKOUT)) * (n % BIG_EVERY === 0 ? BIG_SIZE : 1));
 
 export interface SectorDef { name: string; trait: string; perk: 'none' | 'wind' | 'ore' | 'farm' }
@@ -298,8 +304,8 @@ export const DEBT_HASTE = 0.7; // how fast unpaid crews fire
 export const RELIEF = { below: 500, base: 1500, perSiege: 100, every: 3 };
 /** Paid for a siege with nothing lost, and the bonus for calling it with this share of the wait still to go. */
 export const CLEAN_PAY = { perSiege: 300, most: 5000, early: 0.25, earlyShare: 0.4 };
-/** Share of what a tower's upgrades cost that rebuilding it at the same level costs. */
-export const REBUILD_UPGRADES = 0.5;
+/** Share of what a tower or a site cost, upgrades and all, that rebuilding it at the same level costs. */
+export const REBUILD = 0.5;
 /** Losing this many buildings in one siege earns a plain warning. */
 export const WARN_LOST = 12;
 export const RATION_LOSS = 0.12;

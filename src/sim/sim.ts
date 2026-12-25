@@ -1,12 +1,12 @@
 import {
-  FORAGE, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
+  FORAGE, GORGE, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
   AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
   SIEGE_GAP_DAYS, SIEGE_TIMEOUT, WASTE_RAMP, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
   WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
   siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, PRONG_EVERY, type Omen,
-  RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD_UPGRADES, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
+  RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
 } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
@@ -126,6 +126,7 @@ export interface SaveData {
   policyLocks?: PolicyId[];
   charters?: CharterId[];
   goals?: string[];
+  gorged?: number;
   timber?: number;
   stone?: number;
   /** Woods and rock added to the map to give the home sector something to work. */
@@ -224,6 +225,8 @@ export class Sim {
   dry = 0;
   report: SiegeReport | null = null;
   lost: Lost[] = [];
+  /** Share of the next horde that stays home, full from the last feast. */
+  gorged = 0;
   timber = START_TIMBER;
   stone = 0;
   /** Materials a day that are reaching a store. */
@@ -703,11 +706,10 @@ export class Sim {
 
   /** Everything spent on a building of this level, upgrades included. */
   private spent(kind: Kind, level: number, share = 1): number {
-    // A wrecked site leaves its pit and tracks, so it is cheap to put right.
-    if (isSite(kind)) return KINDS[kind].cost * share;
     let n = isBarrier(kind) && level > 1 ? (kind === 'gate' ? STONE_WALL.gate : STONE_WALL.cost) : KINDS[kind].cost;
-    if (isWeapon(kind)) for (let l = 1; l < level; l++) n += this.upgradeCost(kind, l) * share;
-    return n;
+    if (isWeapon(kind)) for (let l = 1; l < level; l++) n += this.upgradeCost(kind, l);
+    // A wreck leaves its footings, so towers and sites are cheap to put right.
+    return isWeapon(kind) || isSite(kind) ? n * share : n;
   }
 
   /** What clearing a building pays: half of everything spent on it, less for damage. */
@@ -989,7 +991,7 @@ export class Sim {
       const i = idx(l.x, l.z);
       if (seen.has(i) || !this.canRebuild(l)) continue;
       seen.add(i);
-      n += this.mend(this.spent(l.kind, l.level ?? 1, REBUILD_UPGRADES), spare).cash;
+      n += this.mend(this.spent(l.kind, l.level ?? 1, REBUILD), spare).cash;
     }
     return n;
   }
@@ -1012,7 +1014,7 @@ export class Sim {
     for (const l of this.lost) {
       const def = KINDS[l.kind], level = l.level ?? 1;
       if (!this.canRebuild(l)) continue;
-      const { cash, loads } = this.mend(this.spent(l.kind, level, REBUILD_UPGRADES), spare);
+      const { cash, loads } = this.mend(this.spent(l.kind, level, REBUILD), spare);
       if (this.money < cash) { left.push(l); spare[0] += loads[0]; spare[1] += loads[1]; continue; }
       for (let dz = 0; dz < def.size; dz++)
         for (let dx = 0; dx < def.size; dx++) {
@@ -1249,7 +1251,7 @@ export class Sim {
   /** How many creatures the next siege will bring, given how much waste the city makes. */
   get nextSize() {
     const full = Math.min(MAX_CREATURES - 200, siegeBase(this.siege + 1) * (1 + this.wasteShare));
-    const size = full * (this.omen?.size ?? 1) * (1 - HEART_LOSS * (HIVE_HEARTS - this.hive.hearts));
+    const size = full * (1 - this.gorged) * (this.omen?.size ?? 1) * (1 - HEART_LOSS * (HIVE_HEARTS - this.hive.hearts));
     return Math.round(Math.min(MAX_CREATURES - 200, size * (this.rage ? HEART_RAGE : 1)));
   }
 
@@ -1470,6 +1472,7 @@ export class Sim {
       name, left, pay, early: this.hurried, relief,
     };
     this.raging = false;
+    this.gorged = this.siege < GORGE.after ? 0 : GORGE.most * Math.max(0, Math.min(1, (this.tally.lost - GORGE.from) / GORGE.per));
     if (beaten && !this.tally.lost) this.feats.add('clean');
     this.warn(this.tally.lost);
     if (this.siege === BREAKOUT - 1) this.say('One more siege stands between you and the open map. The hive is sending twice the usual breakers to stop you.', 'bad');
@@ -1905,7 +1908,7 @@ export class Sim {
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
       rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
-      timber: this.timber, stone: this.stone, added: this.added,
+      timber: this.timber, stone: this.stone, gorged: this.gorged, added: this.added,
       goals: [...this.goalsDone], feats: [...this.feats],
     };
   }
@@ -1923,6 +1926,7 @@ export class Sim {
     g.stone = d.stone ?? STORE.hall;
     for (const [i, k] of d.added ?? []) g.terrain[i] = k;
     g.added = d.added ?? [];
+    g.gorged = d.gorged ?? 0;
     for (const i of d.roads) {
       g.road[i] = 1;
       if (g.terrain[i] === T.Mountain) g.terrain[i] = T.Grass;
