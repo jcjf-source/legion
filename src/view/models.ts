@@ -410,6 +410,63 @@ export function makeModels(): Models {
   dig.made('gravel', () => { for (let k = 0; k < 6; k++) dig.blob(0.62 + (hash01(k) - 0.5) * 0.44, 0.05, 0.24 + (hash01(k + 9) - 0.5) * 0.2, 0.09 + hash01(k + 5) * 0.06, 0.7, k % 2 ? 0x8f877a : 0xa39c8d, k, 0); });
   m.quarry = dig.build();
 
+  // A headframe with its winding wheel, an engine shed, and rust-red ore in a cart and a heap
+  const shaft = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, 0x6f6154).box(-0.4, 0.05, -0.36, 0.8, 0.14, 0.8, 0x857c6c).box(-0.4, 0.06, -0.36, 0.56, 0.14, 0.56, 0x15110f);
+  for (const [x, z] of [[-0.7, -0.66], [-0.1, -0.66], [-0.7, -0.06], [-0.1, -0.06]]) {
+    // Legs lean in towards the wheel.
+    for (let q = 0; q < 5; q++) shaft.box(x + (-0.4 - x) * q * 0.13, 0.05 + q * 0.28, z + (-0.36 - z) * q * 0.13, 0.08, 0.3, 0.08, 0x7a5434);
+  }
+  shaft.box(-0.4, 0.62, -0.36, 0.52, 0.05, 0.52, 0x5d3d24).box(-0.4, 1.42, -0.36, 0.42, 0.06, 0.42, 0x5d3d24).box(-0.4, 0.2, -0.36, 0.015, 1.3, 0.015, C.coal)
+    .made('metal', (s) => { for (let k = 0; k < 12; k++) { const a = (k / 12) * 6.283; s.box(-0.4, 1.68 + Math.cos(a) * 0.2, -0.36 + Math.sin(a) * 0.2, 0.06, 0.08, 0.1, C.steelDark); } })
+    .box(-0.4, 1.7, -0.36, 0.05, 0.04, 0.4, C.steel).box(-0.4, 1.52, -0.36, 0.05, 0.42, 0.05, C.steel)
+    .box(0.55, 0.05, -0.5, 0.7, 0.5, 0.72, 0x9a5a3c, 0x6f6a62).roof(0.55, 0.55, -0.5, 0.8, 0.24, 0.82, 0x4d565b, 0x9a5a3c).box(0.55, 0.05, -0.13, 0.26, 0.34, 0.02, C.coal).prism(0.8, 0.6, -0.72, 0.06, 0.05, 0.5, 7, C.steelDark, C.coal)
+    .box(-0.05, 0.05, 0.5, 1.7, 0.02, 0.03, C.steel).box(-0.05, 0.05, 0.72, 1.7, 0.02, 0.03, C.steel);
+  for (let k = 0; k < 7; k++) shaft.box(-0.8 + k * 0.25, 0.045, 0.61, 0.07, 0.015, 0.34, 0x5d3d24);
+  for (const x of [-0.45, 0.02]) shaft.box(x, 0.1, 0.61, 0.32, 0.17, 0.24, C.steelDark).made('gravel', (s) => { for (let k = 0; k < 4; k++) s.blob(x - 0.09 + (k % 2) * 0.17, 0.27, 0.56 + (k > 1 ? 0.1 : 0), 0.085, 0.8, k % 2 ? 0xa8512c : 0x8a4527, k, 0); });
+  shaft.made('gravel', () => { for (let k = 0; k < 9; k++) shaft.blob(0.62 + (hash01(k + 3) - 0.5) * 0.46, 0.05 + (k > 5 ? 0.13 : 0), 0.4 + (hash01(k + 14) - 0.5) * 0.5, 0.1 + hash01(k + 8) * 0.08, 0.75, pick([0xa8512c, 0x8a4527, 0x7b8a94], k * 3), k + 5, 0); });
+  m.mine = shaft.build();
+
+  // A red barn, a silo, bales and a rail fence
+  const barn = new Shape().box(0, 0, 0, 1.94, 0.04, 1.94, 0x8c7a52).box(-0.3, 0.04, -0.36, 1.1, 0.56, 0.9, 0xa63a2c, 0x7d3024).roof(-0.3, 0.6, -0.36, 1.22, 0.48, 1.02, 0x5c5a57, 0xa63a2c)
+    .box(-0.3, 0.04, 0.1, 0.42, 0.42, 0.02, C.white).box(-0.3, 0.06, 0.112, 0.36, 0.37, 0.012, 0x8a2f24).box(-0.3, 0.04, 0.12, 0.03, 0.42, 0.01, C.white).box(-0.3, 0.66, 0.1, 0.18, 0.18, 0.02, C.white).box(-0.3, 0.69, 0.112, 0.11, 0.11, 0.01, C.coal)
+    .made('metal', (s) => s.prism(0.6, 0.04, -0.5, 0.25, 0.25, 1.1, 12, 0xcfd4d2).prism(0.6, 1.14, -0.5, 0.26, 0.05, 0.2, 12, 0x9fa9ab))
+    .box(0.36, 0.04, 0.62, 0.34, 0.2, 0.2, 0xd9b04a).box(0.72, 0.04, 0.62, 0.3, 0.2, 0.2, 0xcfa440).box(0.52, 0.24, 0.62, 0.32, 0.18, 0.19, 0xe0bb58)
+    .box(-0.6, 0.12, 0.62, 0.26, 0.17, 0.3, 0x3f7f3a).box(-0.6, 0.29, 0.54, 0.2, 0.15, 0.14, 0x1d2a30).box(-0.6, 0.04, 0.5, 0.36, 0.2, 0.2, 0x15181a).box(-0.6, 0.04, 0.76, 0.3, 0.12, 0.12, 0x15181a).prism(-0.52, 0.29, 0.72, 0.018, 0.018, 0.14, 5, C.coal);
+  for (let k = 0; k < 9; k++) barn.box(-0.94 + k * 0.235, 0.04, 0.94, 0.035, 0.2, 0.035, 0xe9e2d2);
+  barn.box(0, 0.17, 0.94, 1.9, 0.025, 0.02, 0xe9e2d2).box(0, 0.09, 0.94, 1.9, 0.025, 0.02, 0xe9e2d2);
+  m.farm = barn.build();
+
+  // A saw-toothed casting hall with a furnace glowing in its mouth, twin stacks, and finished shells on the apron
+  const cast = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, 0x5e5a54).box(-0.12, 0.05, -0.38, 1.6, 0.62, 1.06, 0x8a4a38, 0x4d565b);
+  for (let k = 0; k < 4; k++) {
+    const x = -0.72 + k * 0.4;
+    cast.quad([x - 0.2, 0.67, 0.15], [x + 0.2, 0.67, 0.15], [x + 0.2, 0.67, -0.91], [x - 0.2, 0.67, -0.91], C.steelDark)
+      .quad([x - 0.2, 0.67, 0.15], [x + 0.18, 0.92, 0.15], [x + 0.18, 0.92, -0.91], [x - 0.2, 0.67, -0.91], 0x5d6b74).quad([x + 0.18, 0.92, 0.15], [x + 0.2, 0.67, 0.15], [x + 0.2, 0.67, -0.91], [x + 0.18, 0.92, -0.91], 0xffb45a, 0xffb45a)
+      .tri([x - 0.2, 0.67, 0.15], [x + 0.2, 0.67, 0.15], [x + 0.18, 0.92, 0.15], 0x8a4a38).tri([x + 0.2, 0.67, -0.91], [x - 0.2, 0.67, -0.91], [x + 0.18, 0.92, -0.91], 0x8a4a38);
+  }
+  cast.box(-0.42, 0.05, 0.16, 0.44, 0.44, 0.04, C.coal).box(-0.42, 0.07, 0.185, 0.32, 0.32, 0.012, 0xff7a1e, 0xff7a1e, -3).box(0.3, 0.05, 0.16, 0.36, 0.4, 0.03, C.steelDark)
+    .prism(0.78, 0.05, -0.7, 0.13, 0.09, 1.7, 10, 0x9a5a45, C.coal).prism(0.78, 0.05, -0.32, 0.13, 0.09, 1.45, 10, 0x9a5a45, C.coal).prism(0.78, 1.62, -0.7, 0.105, 0.1, 0.06, 10, C.white).prism(0.78, 1.38, -0.32, 0.105, 0.1, 0.06, 10, C.white)
+    .prism(-0.42, 0.05, 0.52, 0.12, 0.16, 0.22, 9, C.steelDark, 0xff8a2a).prism(-0.42, 0.265, 0.52, 0.13, 0.13, 0.012, 9, 0xff9a30, 0xff9a30, -3);
+  for (let k = 0; k < 10; k++) cast.prism(0.16 + (k % 5) * 0.14, 0.05, 0.5 + (k > 4 ? 0.2 : 0), 0.05, 0.05, 0.16, 7, 0xc99a3e).prism(0.16 + (k % 5) * 0.14, 0.21, 0.5 + (k > 4 ? 0.2 : 0), 0.05, 0.006, 0.1, 7, C.steelDark);
+  m.foundry = cast.build();
+
+  // Ore breaking through the turf
+  const seam = new Shape();
+  seam.made('rock', () => { for (let k = 0; k < 6; k++) seam.blob((hash01(k + 40) - 0.5) * 0.66, 0.01, (hash01(k + 61) - 0.5) * 0.66, 0.1 + hash01(k + 80) * 0.13, 0.75, pick([0x9c4a28, 0x74422e, 0xb8622f], k * 7 + 1), k + 30, 0); });
+  seam.made('metal', () => { for (let k = 0; k < 4; k++) seam.blob((hash01(k + 45) - 0.5) * 0.5, 0.1, (hash01(k + 66) - 0.5) * 0.5, 0.05, 0.9, 0x9fb4c0, k + 50, 0); });
+  m.seam = seam.build();
+
+  // One tile of crops in rows. The tint says what is growing.
+  const crop = new Shape();
+  crop.made('leaf', () => { for (let r = 0; r < 4; r++) for (let k = 0; k < 6; k++) {
+    const x = -0.375 + r * 0.25, z = -0.42 + k * 0.167, h = 0.12 + hash01(r * 7 + k) * 0.06, a = hash01(r * 11 + k * 3) * 1.4;
+    for (const t of [a, a + 1.6]) {
+      const dx = Math.cos(t) * 0.09, dz = Math.sin(t) * 0.09;
+      crop.tri([x - dx, 0, z - dz], [x + dx, 0, z + dz], [x + dx * 0.3, h, z + dz * 0.3], 0xf4f0d8).tri([x + dx, 0, z + dz], [x - dx, 0, z - dz], [x + dx * 0.3, h, z + dz * 0.3], 0xf4f0d8);
+    }
+  } });
+  m.crop = crop.build();
+
   // A lawn with paths, a pond, benches and a few trees
   const green = new Shape().box(0, 0, 0, 0.96, 0.035, 0.96, 0x9a958c).box(-0.26, 0.035, -0.26, 0.38, 0.02, 0.38, 0x6fae4a).box(0.26, 0.035, -0.26, 0.38, 0.02, 0.38, 0x7ab552).box(-0.26, 0.035, 0.26, 0.38, 0.02, 0.38, 0x7ab552).box(0.26, 0.035, 0.26, 0.38, 0.02, 0.38, 0x6fae4a);
   green.prism(0, 0.035, 0, 0.13, 0.13, 0.07, 10, 0xcfc8b8, 0x4f9db5).prism(0, 0.1, 0, 0.03, 0.02, 0.12, 6, 0xe9e2d2, 0xbfe4ee)
@@ -595,6 +652,6 @@ function mortarBarrel(): THREE.BufferGeometry {
 
 export const SINGLE_MODELS: Partial<Record<Kind, string[]>> = {
   hall: ['hall'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], depot: ['depot'], gate: ['gate'],
-  sawmill: ['sawmill'], quarry: ['quarry'], warehouse: ['warehouse'], park: ['park'], fire: ['fire'], clinic: ['clinic'], school: ['school'], market: ['market'],
+  mine: ['mine'], farm: ['farm'], foundry: ['foundry'], sawmill: ['sawmill'], quarry: ['quarry'], warehouse: ['warehouse'], park: ['park'], fire: ['fire'], clinic: ['clinic'], school: ['school'], market: ['market'],
   gun: ['gun'], arc: ['arc'], mortar: ['mortar'],
 };

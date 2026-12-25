@@ -15,7 +15,7 @@ export const enum Owner { None, City, Hive }
 
 export type Kind =
   | 'hall' | 'outpost' | 'home' | 'shop' | 'work'
-  | 'turbine' | 'coal' | 'depot' | 'sawmill' | 'quarry' | 'warehouse' | ServiceKind | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
+  | 'turbine' | 'coal' | 'depot' | SiteKind | 'warehouse' | 'foundry' | ServiceKind | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
 
 export interface KindDef {
   name: string;
@@ -43,6 +43,9 @@ export const KINDS: Record<Kind, KindDef> = {
   depot: { name: 'Ammo depot', size: 2, hp: 500, cost: 700, upkeep: 12, power: 1, lure: 90, stores: true },
   sawmill: { name: 'Sawmill', size: 2, hp: 340, cost: 500, upkeep: 8, power: 2, lure: 180 },
   quarry: { name: 'Quarry', size: 2, hp: 480, cost: 900, upkeep: 14, power: 3, lure: 180 },
+  mine: { name: 'Mine', size: 2, hp: 480, cost: 1400, upkeep: 18, power: 4, lure: 180 },
+  farm: { name: 'Farm', size: 2, hp: 300, cost: 700, upkeep: 10, power: 1, lure: 180 },
+  foundry: { name: 'Foundry', size: 2, hp: 560, cost: 2200, upkeep: 30, power: 6, waste: 6, lure: 150 },
   warehouse: { name: 'Warehouse', size: 2, hp: 500, cost: 600, upkeep: 6, lure: 90 },
   park: { name: 'Park', size: 1, hp: 120, cost: 150, upkeep: 2 },
   fire: { name: 'Fire station', size: 2, hp: 520, cost: 900, upkeep: 20, power: 2, lure: 150 },
@@ -62,13 +65,25 @@ export const WEAPONS = {
   mortar: { range: 17, min: 4, cooldown: 2.4, damage: 18, splash: 2, targets: 16, flight: 0.9 },
 } as const;
 
-// ---- Materials. Timber and stone come from sites on the right ground, and travel to a store by road.
-export type SiteKind = 'sawmill' | 'quarry';
-/** What a site works, how far it reaches, the tiles it needs for a full crew, how much better the best sites do, and what a full site brings in a day. */
-export const SITES: Record<SiteKind, { ground: number; radius: number; need: number; best: number; perDay: number }> = {
-  sawmill: { ground: T.Forest, radius: 4.5, need: 38, best: 1.4, perDay: 8 },
-  quarry: { ground: T.Mountain, radius: 3.6, need: 17, best: 1.4, perDay: 6 },
+// ---- Materials. They come from sites on the right ground, and travel to a store by road.
+export type SiteKind = 'sawmill' | 'quarry' | 'mine' | 'farm';
+export type Material = 'timber' | 'stone' | 'ore';
+/** Patches in the grass, kept apart from the terrain because they change nothing but what a site can work there. */
+export const enum Soil { None, Ore = 10, Fertile = 11 }
+/**
+ * What a site works, how far it reaches, the tiles it needs for a full crew, how much better the best sites do, and what
+ * a full site brings in a day: loads of its material, or money where it has none.
+ */
+export const SITES: Record<SiteKind, { ground: number; radius: number; need: number; best: number; perDay: number; makes?: Material }> = {
+  sawmill: { ground: T.Forest, radius: 4.5, need: 38, best: 1.4, perDay: 8, makes: 'timber' },
+  quarry: { ground: T.Mountain, radius: 3.6, need: 17, best: 1.4, perDay: 6, makes: 'stone' },
+  mine: { ground: Soil.Ore, radius: 3.6, need: 18, best: 1.4, perDay: 6, makes: 'ore' },
+  farm: { ground: Soil.Fertile, radius: 3.8, need: 26, best: 1.4, perDay: 110 },
 };
+/** Ore that a foundry uses in a day, how much harder guns and mortars hit for each one that has enough, and how many count. */
+export const FOUNDRY = { ore: 4, hit: 0.15, most: 2 };
+/** How far a farm's fresh food reaches, and what it adds to a home's appeal. */
+export const FARM = { radius: 7, appeal: 0.15 };
 // ---- City services. Each covers the ground around it, and opens once the city has grown.
 export type ServiceKind = 'park' | 'fire' | 'clinic' | 'school' | 'market';
 /** People the city must have reached, how far the service reaches (0 means the whole city), and what it adds to a home's appeal. */
@@ -98,7 +113,7 @@ export const START_TIMBER = 80;
 /** What the city hall can store of each material, and what every warehouse adds. */
 export const STORE = { hall: 200, warehouse: 300 };
 /** What the hall's own people bring in a day, so a town without a site is slow but never stuck. */
-export const FORAGE = { timber: 2, stone: 1 };
+export const FORAGE: Record<Material, number> = { timber: 2, stone: 1, ore: 0 };
 /** What a neighbour pays for each load that finds the stores full. */
 export const SURPLUS = 8;
 /** When rebuilding, each load from a store that is over half full saves this much, up to half the price. */
@@ -234,7 +249,7 @@ export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
 ];
 
 /** What a player can build once this many sieges are behind them. Anything not listed is there from the start. */
-export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6, quarry: 2, stonewall: 3, warehouse: 5 };
+export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6, quarry: 2, farm: 3, stonewall: 3, warehouse: 5, mine: 7, foundry: 8 };
 
 // ---- The campaign: hold the home zone, break out, then take the Maw.
 /** Sieges to survive before any other sector can be settled. */

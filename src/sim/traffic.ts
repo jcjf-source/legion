@@ -61,7 +61,7 @@ export class Traffic {
     this.toShop.build(enter, this.none, shop, false);
     this.toDepot.build(enter, this.none, depot, false);
 
-    this.hauling = sim.structs.some((s) => s && isSite(s.kind));
+    this.hauling = sim.structs.some((s) => s && (isSite(s.kind) || s.kind === 'foundry'));
     if (this.hauling) {
       const store = new Map<number, number>();
       for (const s of sim.structs) if (s && (s.kind === 'hall' || s.kind === 'outpost' || s.kind === 'warehouse') && doors.has(s.id)) store.set(doors.get(s.id)!, 0);
@@ -110,7 +110,7 @@ export class Traffic {
       else if (d === undefined) continue;
       else if (s.kind === 'shop') fresh[d] += SHOP_JOBS[s.level] * 0.3 * civil;
       else if (isSite(s.kind) && s.power > 0) send(d, this.toStore, LORRIES * sim.siteOf(s));
-      else if (isService(s.kind) && s.power > 0) fresh[d] += 6 * civil;
+      else if ((isService(s.kind) || s.kind === 'foundry') && s.power > 0) fresh[d] += 6 * civil;
       else if (sim.usesAmmo(s) && s.ammo < 0.95) send(d, this.toDepot, 4);
     }
     // Drivers change their habits gradually, which also stops two equal routes flickering.

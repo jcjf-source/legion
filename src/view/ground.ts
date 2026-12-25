@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { N, Owner, SECTOR, SECTORS, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
+import { N, Owner, SECTOR, SECTORS, Soil, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
 import { isService, type Sim, type Struct } from '../sim/sim';
 import { GLSL, dress, env } from './env';
@@ -9,7 +9,7 @@ import { release } from './geometry';
 /** How far inside the water's edge a spot is, below nothing on land. Noise breaks up the line. */
 const BANK = 'float bank(vec2 g, float near) { return near - 0.655 - (texture2D(uNoise, g * 0.085).r - 0.5) * 0.09 - (texture2D(uNoise, g * 0.27).g - 0.5) * 0.05; }';
 
-export type Overlay = 'none' | 'power' | 'traffic' | 'waste' | 'appeal';
+export type Overlay = 'none' | 'power' | 'traffic' | 'waste' | 'appeal' | 'soil';
 
 /** The land itself, plus a see-through sheet draped over it for sector colours, overlays and the horde's mass. */
 export class Ground {
@@ -35,11 +35,13 @@ export class Ground {
   constructor(private sim: Sim) {
     env.uSplat.value = this.splat;
     const geo = this.makeLand();
-    this.land = new THREE.Mesh(geo, dress(new THREE.MeshStandardMaterial(), {
+    this.land = new THREE.Mesh(geo, dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
       key: 'land',
       uniforms: { uShore: { value: this.wet } },
       fragHead: `uniform sampler2D uShore; uniform float uAfar; ${BANK}`,
+      // Vertex colours carry what lies in the soil: ore, fertile earth and ploughed fields.
       frag: /* glsl */ `
+        vec3 soil = vColor.rgb;
         vec2 g = vW.xz;
         vec4 sp = texture2D(uSplat, g / ${N}.0);
         vec4 broad = texture2D(uNoise, g * 0.011), mid = texture2D(uNoise, g * 0.06), fine = texture2D(uNoise, g * 0.31);
@@ -54,6 +56,11 @@ export class Ground {
         vec3 dirt = vec3(0.3, 0.21, 0.12) * (0.7 + 0.6 * fine.r);
         grass = mix(grass, dirt, smoothstep(0.35, 0.9, sp.a + (mid.a - 0.5) * 0.6) * 0.4);
         grass = mix(grass, dirt, smoothstep(0.7, 0.82, mid.a + (fine.g - 0.5) * 0.3) * 0.6);
+        float ore = smoothstep(0.25, 0.6, soil.r + (mid.r - 0.5) * 0.7), rich = smoothstep(0.25, 0.6, soil.g + (mid.g - 0.5) * 0.7);
+        grass = mix(grass, mix(vec3(0.33, 0.14, 0.07), vec3(0.42, 0.25, 0.15), fine.g) * (0.65 + 0.6 * fine.r), ore * 0.9);
+        grass = mix(grass, mix(vec3(0.12, 0.075, 0.04), vec3(0.15, 0.3, 0.06), smoothstep(0.42, 0.62, fine.b * 0.6 + mid.a * 0.4)) * (0.75 + 0.5 * fine.r), rich * 0.9);
+        // Furrows run with the crops, and blend to plain earth from far away.
+        grass = mix(grass, mix(vec3(0.17, 0.105, 0.055), vec3(0.2, 0.22, 0.07), mix(smoothstep(0.35, 0.65, abs(fract(g.x * 4.0) - 0.5) * 2.0), 0.5, uAfar)) * (0.8 + 0.4 * fine.r), smoothstep(0.4, 0.6, soil.b));
         vec3 sand = mix(vec3(0.56, 0.44, 0.25), vec3(0.36, 0.28, 0.17), smoothstep(-0.02, -0.25, vW.y)) * (0.8 + 0.4 * fine.r);
         vec3 c = mix(grass, sand, smoothstep(0.25, 0.6, sp.g + (mid.r - 0.5) * 0.45));
         // Sand darkens where waves have reached it, and sinks into green-brown further out.
@@ -300,6 +307,7 @@ export class Ground {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Uint8Array(TILES * 18), 3, true));
     return geo;
   }
 
@@ -344,6 +352,7 @@ export class Ground {
   private kinds = new Map<string, number>();
   private sick = new Uint8Array(TILES);
   private nestKey = '?';
+  private ploughed: Set<number> | null = null;
   private ownerKey = '';
 
   /** Repaints the tiles where something was built, zoned or lost, and the sectors that changed hands. */
@@ -360,12 +369,13 @@ export class Ground {
       const s = sim.at[i] ? sim.structs[sim.at[i] - 1] : null;
       let kind = 0;
       if (s && !(kind = kinds.get(s.kind) ?? 0)) kinds.set(s.kind, (kind = kinds.size + 1));
-      const now = kind * 64 + sim.zone[i] * 8 + sim.road[i];
+      const now = (sim.fields.has(i) ? 4096 : 0) + kind * 64 + sim.zone[i] * 8 + sim.road[i];
       if (now === was[i]) continue;
       was[i] = now;
       changed = true;
       this.paintTile(i, s, put);
     }
+    if (sim.fields !== this.ploughed) { this.ploughed = sim.fields; this.paintSoil(); changed = true; }
     if (changed) this.map.needsUpdate = this.splat.needsUpdate = this.free.needsUpdate = true;
 
     const owners = sim.owners.join();
@@ -380,13 +390,30 @@ export class Ground {
     this.owner.needsUpdate = true;
   }
 
+  /** Passes what lies in the soil to the ground, corner by corner so that patches fade out. Fields keep a crisp edge. */
+  private paintSoil() {
+    const { soil, terrain, fields } = this.sim, color = this.land.geometry.getAttribute('color') as THREE.BufferAttribute, out = color.array as Uint8Array;
+    const has = (x: number, z: number, k: Soil) => +(inside(x, z) && soil[idx(x, z)] === k && terrain[idx(x, z)] === T.Grass);
+    const pos = this.land.geometry.getAttribute('position').array;
+    for (let i = 0; i < TILES; i++) {
+      const plough = fields.has(i) ? 255 : 0;
+      for (let v = 0; v < 6; v++) {
+        const at = (i * 6 + v) * 3, cx = Math.round(pos[at]), cz = Math.round(pos[at + 2]);
+        let ore = 0, rich = 0;
+        for (let q = 0; q < 4; q++) { ore += has(cx - (q & 1), cz - (q >> 1), Soil.Ore); rich += has(cx - (q & 1), cz - (q >> 1), Soil.Fertile); }
+        out[at] = ore * 63; out[at + 1] = rich * 63; out[at + 2] = plough;
+      }
+    }
+    color.needsUpdate = true;
+  }
+
   private paintTile(i: number, s: Struct | null, put: (d: Uint8Array, i: number, hex: number, a: number) => void) {
     const { sim } = this, k = sim.terrain[i], px = this.map.image.data as Uint8Array, d = this.splat.image.data as Uint8Array;
     if (s) {
       const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
         : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? 0x4c4740 : 0x6e4a2a) : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
         : s.kind === 'park' ? 0x3f8f45 : s.kind === 'fire' ? 0xd2452f : s.kind === 'clinic' ? 0xe8f3f2 : s.kind === 'school' ? 0xd8903a : s.kind === 'market' ? 0x8b5fb0
-        : s.kind === 'depot' || s.kind === 'warehouse' ? 0x8a6a3c : s.kind === 'sawmill' ? 0xa8652c : s.kind === 'quarry' ? 0xb9b2a4
+        : s.kind === 'depot' || s.kind === 'warehouse' ? 0x8a6a3c : s.kind === 'sawmill' ? 0xa8652c : s.kind === 'quarry' ? 0xb9b2a4 : s.kind === 'mine' ? 0xa8512c : s.kind === 'farm' ? 0xc9a53f : s.kind === 'foundry' ? 0x6a3a30
         : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;
       put(px, i, hex, 1);
     } else if (sim.road[i]) put(px, i, 0xf4ead0, 1);
@@ -397,7 +424,7 @@ export class Ground {
     d[i * 4] = k === T.Forest && !sim.road[i] && !solid ? 255 : 0;
     d[i * 4 + 2] = this.sick[i];
     d[i * 4 + 3] = solid ? 255 : s ? 150 : sim.road[i] ? 60 : 0;
-    (this.free.image.data as Uint8Array)[i] = (k === T.Grass || k === T.Forest) && !sim.road[i] && !sim.at[i] && this.sick[i] < 77 ? (sim.zone[i] ? 120 : 255) : 0;
+    (this.free.image.data as Uint8Array)[i] = (k === T.Grass || k === T.Forest) && !sim.road[i] && !sim.at[i] && this.sick[i] < 77 && !sim.fields.has(i) && sim.soil[i] !== Soil.Ore ? (sim.zone[i] ? 120 : 255) : 0;
   }
 
   /** Sand and water never change, so they are painted once. */
@@ -468,6 +495,12 @@ export class Ground {
           a >= 0.5 ? set(i, 60, 175, 110, 235) : a >= 0.2 ? set(i, 240, 190, 50, 235) : set(i, 215, 70, 50, 235);
         } else if (s && isService(s.kind)) set(i, 255, 255, 255, 220);
         else if (sim.cover[i] && !sim.road[i]) set(i, 70, 140, 220, 60);
+      }
+    } else if (o === 'soil') {
+      for (let i = 0; i < TILES; i++) {
+        const s = sim.at[i] ? sim.structs[sim.at[i] - 1]! : null;
+        if (s?.kind === 'mine' || s?.kind === 'farm') set(i, 255, 255, 255, 220);
+        else if (sim.soil[i] && sim.terrain[i] === T.Grass && !s && !sim.road[i]) sim.soil[i] === Soil.Ore ? set(i, 235, 95, 30, 165) : set(i, 170, 215, 50, 150);
       }
     } else if (o === 'traffic') {
       for (let i = 0; i < TILES; i++) {

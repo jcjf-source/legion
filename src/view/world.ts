@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { N, SECTOR_DEFS, T, sectorCentre } from '../sim/config';
-import type { Plan, Sim, Struct } from '../sim/sim';
+import { type Kind, N, SECTOR_DEFS, T, sectorCentre } from '../sim/config';
+import { isSite, type Plan, type Sim, type Struct } from '../sim/sim';
 import { Buildings } from './buildings';
 import { Rig, smooth } from './camera';
 import { Effects } from './effects';
@@ -262,7 +262,7 @@ export class World {
     // The ground a sawmill or quarry would work, or the homes a service would reach.
     for (const i of land) {
       const x = i % N, z = Math.floor(i / N), y = this.sim.terrain[i] === T.Mountain ? 1.6 : 0.07;
-      s.quad([x + 0.12, y, z + 0.88], [x + 0.88, y, z + 0.88], [x + 0.88, y, z + 0.12], [x + 0.12, y, z + 0.12], p.tool === 'sawmill' || p.tool === 'quarry' ? 0xffc83d : 0x49c98a);
+      s.quad([x + 0.12, y, z + 0.88], [x + 0.88, y, z + 0.88], [x + 0.88, y, z + 0.12], [x + 0.12, y, z + 0.12], isSite(p.tool as Kind) ? 0xffc83d : 0x49c98a);
     }
     this.ghost.geometry.dispose();
     this.ghost.geometry = s.build();

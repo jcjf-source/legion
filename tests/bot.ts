@@ -1,4 +1,4 @@
-import { Breed, CHARTERS, DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, SECTORS, T, TECHS, TOWER_WAVE, sectorCentre } from '../src/sim/config';
+import { Breed, CHARTERS, DAY, DT, HIVE_SECTOR, HOME_SECTOR, N, SECTORS, SITES, type SiteKind, T, TECHS, TOWER_WAVE, sectorCentre } from '../src/sim/config';
 import { Sim, isZoned, type Tool } from '../src/sim/sim';
 
 export const run = (g: Sim, seconds: number) => {
@@ -221,10 +221,11 @@ export class Bot {
   /** Sites for timber and stone, a few more as the campaign goes on. */
   private dig() {
     const g = this.g, have = (k: string) => g.structs.filter((s) => s?.kind === k).length, few = this.opts.weak || this.opts.idle;
-    const want: [('sawmill' | 'quarry'), number][] = [['sawmill', g.siege < 1 ? 0 : g.siege < 5 || few ? 1 : g.siege < 14 ? 2 : 3], ['quarry', g.siege < 2 ? 0 : g.siege < 7 || few ? 1 : g.siege < 14 ? 2 : 4]];
+    const want: [SiteKind, number][] = [['sawmill', g.siege < 1 ? 0 : g.siege < 5 || few ? 1 : g.siege < 14 ? 2 : 3], ['quarry', g.siege < 2 ? 0 : g.siege < 7 || few ? 1 : g.siege < 14 ? 2 : 4]];
+    if (!few && !process.env.NOORE) want.push(['farm', g.siege < 3 ? 0 : g.siege < 6 ? 1 : 2], ['mine', g.siege < 8 ? 0 : g.siege < 14 ? 1 : 2]);
     for (const [kind, n] of want) {
       // One is always worth having. More, or mending a lost one, only while the material is wanted: each one is another way in.
-      const plenty = g[kind === 'sawmill' ? 'timber' : 'stone'] > g.room * 0.6;
+      const { makes } = SITES[kind], plenty = !!makes && g[makes] > g.room * 0.6;
       if (plenty && have(kind)) g.lost = g.lost.filter((l) => l.kind !== kind);
       if (have(kind) >= (plenty ? 1 : n) || g.locked(kind) || g.money < 1600) continue;
       const at = g.bestSite(kind);
@@ -232,6 +233,7 @@ export class Bot {
       if (g.roadNear(at.x, at.z, 2) < 0) this.join((at.z + 2) * N + at.x);
       if (g.apply(g.plan(kind, at.x, at.z, at.x, at.z))) this.place(kind, at.x, at.z, 4);
     }
+    if (!few && !process.env.NOORE && g.siege >= 8 && g.money > 3500 && g.supply > g.demandPower + 8 && g.haul.ore > 3 && have('foundry') < (g.siege < 14 ? 1 : 2)) this.place('foundry', hx + 8, hz + 8, 14);
     if (!g.locked('warehouse') && !few && g.money > 2500 && have('warehouse') < (g.siege > 14 ? 3 : 1)) this.place('warehouse', hx - 6, hz - 3, 16);
   }
 
@@ -305,7 +307,7 @@ export function play(
     for (const e of g.events) {
       if (e.k === 'lost' && (e.kind === 'wall' || e.kind === 'gate')) walls++;
       // A lost site is no reason to put towers out there.
-      else if (e.k === 'lost') { if (e.kind !== 'sawmill' && e.kind !== 'quarry') bot.breaches.push([e.x, e.z]); fell[e.kind] = (fell[e.kind] ?? 0) + 1; }
+      else if (e.k === 'lost') { if (!(e.kind in SITES)) bot.breaches.push([e.x, e.z]); fell[e.kind] = (fell[e.kind] ?? 0) + 1; }
       if (opts.weak && e.k === 'msg' && e.tone === 'bad') log?.(`   ! ${e.text}`);
     }
     g.events.length = 0;
@@ -324,7 +326,7 @@ export function play(
       const kept = (k: string) => g.structs.filter((s) => s?.kind === k).map((s) => s!), shops = kept('shop'), towers = [...kept('gun'), ...kept('arc'), ...kept('mortar')];
       const mean = (n: number[]) => (n.reduce((a, b) => a + b, 0) / Math.max(1, n.length)).toFixed(2);
       log?.(
-        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff} services ${['park', 'fire', 'clinic', 'school', 'market'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} homes ${[1, 2, 3, 4].map((l) => g.structs.filter((s) => s?.kind === 'home' && s.level === l).length).join('/')}` +
+        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff} services ${['park', 'fire', 'clinic', 'school', 'market'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} sites ${['farm', 'mine', 'foundry'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} forge ${g.forge.toFixed(1)} homes ${[1, 2, 3, 4].map((l) => g.structs.filter((s) => s?.kind === 'home' && s.level === l).length).join('/')}` +
           ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)} timber ${Math.floor(g.timber)}+${g.haul.timber.toFixed(1)} stone ${Math.floor(g.stone)}+${g.haul.stone.toFixed(1)} of ${g.room} towers ${towers.length}x${mean(towers.map((s) => s.level))} top ${[...kept('home'), ...shops, ...kept('work')].filter((s) => s.level === 4).length} trade ${mean(shops.map((s) => g.trade(s)))}${g.siege > 30 && !g.hive.open ? ` | ${g.marchProblem() || 'ready to march'}, techs ${[...g.techs].join(' ')}, own ${[...g.owners].join('')}` : ''}`,
       );
       walls = 0;

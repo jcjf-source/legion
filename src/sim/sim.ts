@@ -1,5 +1,5 @@
 import {
-  APPEAL, APPEAL_TAX, FIRE_MEND, FORAGE, GORGE, LANDMARK_APPEAL, LANDMARK_PAY, MARKET, PARK_SOAK, SCHOOL, SERVICES, type ServiceKind, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
+  APPEAL, APPEAL_TAX, FARM, FOUNDRY, type Material, FIRE_MEND, FORAGE, GORGE, LANDMARK_APPEAL, LANDMARK_PAY, MARKET, PARK_SOAK, SCHOOL, SERVICES, type ServiceKind, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
   AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
@@ -12,7 +12,7 @@ import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
 import { makeTerrain } from './terrain';
 import { Traffic } from './traffic';
-import { enrich, reach, siteShare } from './land';
+import { enrich, reach, seams, siteShare } from './land';
 import { GOALS, type Feat, type Goal } from './goals';
 
 export interface Struct {
@@ -71,7 +71,7 @@ export type Weapon = 'gun' | 'arc' | 'mortar';
 
 export type Tool =
   | 'road' | 'avenue' | 'depot' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
-  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | 'sawmill' | 'quarry' | 'warehouse' | 'stonewall' | ServiceKind;
+  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | SiteKind | 'foundry' | 'warehouse' | 'stonewall' | ServiceKind;
 
 export interface Plan {
   tool: Tool;
@@ -130,6 +130,9 @@ export interface SaveData {
   peak?: number;
   timber?: number;
   stone?: number;
+  ore?: number;
+  /** Ore seams and fertile fields. */
+  soil?: [number, number][];
   /** Woods and rock added to the map to give the home sector something to work. */
   added?: [number, number][];
   feats?: Feat[];
@@ -158,7 +161,11 @@ const UNDO_NAMES: Partial<Record<Tool, string>> = {
 const isWeapon = (k: Kind): k is Weapon => k === 'gun' || k === 'arc' || k === 'mortar';
 const isBarrier = (k: Kind) => k === 'wall' || k === 'gate';
 export const isService = (k: string): k is ServiceKind => k in SERVICES;
-export const isSite = (k: Kind): k is SiteKind => k === 'sawmill' || k === 'quarry';
+const NO_LAND: Record<SiteKind, string> = {
+  sawmill: 'There are no free woods in reach here', quarry: 'There is no free rock in reach here',
+  mine: 'There is no ore in reach here', farm: 'There is no fertile ground in reach here',
+};
+export const isSite = (k: Kind): k is SiteKind => k in SITES;
 
 export class Sim {
   readonly seed: number;
@@ -237,8 +244,17 @@ export class Sim {
   gorged = 0;
   timber = START_TIMBER;
   stone = 0;
+  ore = 0;
+  /** How many foundries have the ore they need, which decides how hard shells hit. */
+  forge = 0;
+  /** Money a day from farms. */
+  crops = 0;
+  /** Ore seams and fertile ground. */
+  soil = new Uint8Array(TILES);
+  /** Tiles that farms have under the plough. */
+  fields = new Set<number>();
   /** Materials a day that are reaching a store. */
-  haul = { ...FORAGE };
+  haul: Record<Material, number> = { ...FORAGE };
   /** Money a day from what no longer fits in the stores. */
   sales = 0;
   /** Tiles each site works, by its id. Two sites never share a tile. */
@@ -284,10 +300,13 @@ export class Sim {
     this.owners[HIVE_SECTOR] = Owner.Hive;
     if (fresh) {
       this.foundTown();
-      this.added = enrich(this.terrain, seed, (i) => this.road[i] > 0 || this.at[i] > 0 || this.zone[i] > 0);
+      this.added = enrich(this.terrain, seed, (i) => this.busy(i));
+      this.survey(seams(this.terrain, seed, (i) => this.busy(i)));
     }
     this.refresh();
   }
+
+  private survey(soil: [number, number][]) { for (const [i, k] of soil) this.soil[i] = k; }
 
   private foundTown() {
     const [cx, cz] = sectorCentre(HOME_SECTOR);
@@ -483,7 +502,7 @@ export class Sim {
     for (let dz = 0; dz < def.size; dz++)
       for (let dx = 0; dx < def.size; dx++) if (inside(ox + dx, oz + dz)) add(ox + dx, oz + dz, problem, 0);
     if (!problem && isSite(tool) && !this.siteLand(tool, ox, oz).length) {
-      problem = p.why = tool === 'sawmill' ? 'There are no free woods in reach here' : 'There is no free rock in reach here';
+      problem = p.why = NO_LAND[tool];
       for (const t of p.tiles) t.ok = false;
     }
     if (!problem) p.cost = def.cost;
@@ -493,7 +512,7 @@ export class Sim {
   /** The tiles a site placed here would work. Its own building stands on some of the ground, and other sites have first pick. */
   siteLand(kind: SiteKind, x: number, z: number, used = this.workedTiles()): number[] {
     const under = (i: number) => { const dx = (i % N) - x, dz = ((i / N) | 0) - z; return dx >= 0 && dx < 2 && dz >= 0 && dz < 2; };
-    return [...reach(this.terrain, kind, x, z, (i) => this.busy(i) || used.has(i) || under(i))];
+    return [...reach(this.terrain, this.soil, kind, x, z, (i) => this.busy(i) || used.has(i) || under(i))];
   }
 
   /** How well a site placed here would work: 1 is a full site. */
@@ -525,7 +544,7 @@ export class Sim {
   /** How well a standing site works, before power and roads. */
   siteOf(s: Struct): number { return isSite(s.kind) ? siteShare(s.kind, this.worked.get(s.id) ?? 0) : 0; }
 
-  /** What a site brings to the stores in a day, with its power and the length and state of the road there. */
+  /** What a site brings to the stores in a day, or earns if it is a farm, with its power and the length and state of the road there. */
   brings(s: Struct): number { return isSite(s.kind) ? SITES[s.kind].perDay * this.siteOf(s) * s.power * this.traffic.haulRate(this, s) : 0; }
 
   /** Most of each material that the city can keep. */
@@ -535,26 +554,39 @@ export class Sim {
 
   /** Every tile some site already works. The oldest site has first pick. */
   private workedTiles(): Set<number> {
-    const used = new Set<number>();
+    const used = new Set<number>(), fields = new Set<number>();
     this.worked.clear();
     for (const s of this.structs) {
       if (!s || !isSite(s.kind)) continue;
       let n = 0;
-      for (const i of reach(this.terrain, s.kind, s.x, s.z, (t) => this.busy(t) || used.has(t))) { used.add(i); n++; }
+      for (const i of reach(this.terrain, this.soil, s.kind, s.x, s.z, (t) => this.busy(t) || used.has(t))) { used.add(i); if (s.kind === 'farm') fields.add(i); n++; }
       this.worked.set(s.id, n);
     }
+    if (fields.size !== this.fields.size || [...fields].some((i) => !this.fields.has(i))) { this.fields = fields; this.version++; }
     return used;
   }
 
   private gather() {
     this.haul = { ...FORAGE };
     this.workedTiles();
-    for (const s of this.structs) if (s && isSite(s.kind)) this.haul[s.kind === 'sawmill' ? 'timber' : 'stone'] += this.brings(s);
+    this.crops = 0;
+    let furnaces = 0;
+    for (const s of this.structs) {
+      if (!s) continue;
+      if (s.kind === 'foundry' && s.power > 0.5 && this.traffic.haulRate(this, s) > 0) furnaces++;
+      if (!isSite(s.kind)) continue;
+      const to = SITES[s.kind].makes;
+      if (to) this.haul[to] += this.brings(s); else this.crops += this.brings(s);
+    }
+    // Foundries take what they need as it comes in, and then from the stores.
+    const want = Math.min(FOUNDRY.most, furnaces) * FOUNDRY.ore, fed = Math.min(want, this.haul.ore + this.ore * DAY);
+    this.forge = want ? (fed / want) * Math.min(FOUNDRY.most, furnaces) : 0;
+    this.ore -= fed / DAY;
     const { room } = this;
     this.sales = 0;
-    for (const m of ['timber', 'stone'] as const) {
+    for (const m of ['timber', 'stone', 'ore'] as const) {
       // A store that is over full, after losing a warehouse, keeps what it has. What the hall gathers itself is too little to sell.
-      if (this[m] >= room) this.sales += (this.haul[m] - FORAGE[m]) * (this.trading ? MARKET.sell : SURPLUS);
+      if (this[m] >= room - (m === 'ore' ? 0.5 : 0)) this.sales += Math.max(0, this.haul[m] - (m === 'ore' ? fed : FORAGE[m])) * (this.trading ? MARKET.sell : SURPLUS);
       else this[m] = Math.min(room, this[m] + this.haul[m] / DAY);
     }
   }
@@ -718,7 +750,7 @@ export class Sim {
     let n = isBarrier(kind) && level > 1 ? (kind === 'gate' ? STONE_WALL.gate : STONE_WALL.cost) : KINDS[kind].cost;
     if (isWeapon(kind)) for (let l = 1; l < level; l++) n += this.upgradeCost(kind, l);
     // A wreck leaves its footings, so towers, sites and services are cheap to put right.
-    return isWeapon(kind) || isSite(kind) || isService(kind) ? n * share : n;
+    return isWeapon(kind) || isSite(kind) || isService(kind) || kind === 'foundry' ? n * share : n;
   }
 
   /** What clearing a building pays: half of everything spent on it, less for damage. */
@@ -832,6 +864,9 @@ export class Sim {
     return (WEAPONS[s.kind].range + (s.level - 1) * TOWER_UP.range * step) * (this.techs.has('optics') ? 1.15 : 1);
   }
 
+  /** How much harder guns and mortars hit with shells from the foundries. */
+  get shot(): number { return 1 + FOUNDRY.hit * this.forge; }
+
   usesAmmo(s: Struct): boolean { return s.kind in MAGAZINE; }
 
   /** Index into AGES that the city has grown into. */
@@ -868,7 +903,7 @@ export class Sim {
   get trading(): boolean { return this.structs.some((s) => s?.kind === 'market' && s.power > 0.5); }
 
   /** Buys (n > 0) or sells (n < 0) loads at a market. Says why not, or ''. */
-  deal(m: 'timber' | 'stone', n: number): string {
+  deal(m: Material, n: number): string {
     if (!this.trading) return 'That needs a market with power';
     if (n > 0 && this[m] + n > this.room) return 'There is no room in the stores for that';
     if (n > 0 && this.money < n * MARKET.buy) return `Needs $${n * MARKET.buy}`;
@@ -980,7 +1015,7 @@ export class Sim {
       this.emit({ k: 'shell', x, z, tx, tz, time: WEAPONS.mortar.flight });
     }
     if (s.kind !== 'arc') s.ammo = Math.max(0, s.ammo - 1 / this.magazine(s.kind));
-    this.hive.heart -= w.damage * (1 + (s.level - 1) * TOWER_UP.damage) * HEART_HIT[s.kind] * (this.attacking ? HEART_GUARD : 1);
+    this.hive.heart -= w.damage * (1 + (s.level - 1) * TOWER_UP.damage) * (s.kind === 'arc' ? 1 : this.shot) * HEART_HIT[s.kind] * (this.attacking ? HEART_GUARD : 1);
     if (this.hive.heart <= 0) this.breakHeart();
     return true;
   }
@@ -1107,7 +1142,7 @@ export class Sim {
       this.demandPower += use;
       if (s.net < 0) continue;
       supply[s.net] += make;
-      if (isSite(s.kind) || isService(s.kind)) sites[s.net] += use;
+      if (isSite(s.kind) || isService(s.kind) || s.kind === 'foundry') sites[s.net] += use;
       else if (KINDS[s.kind].power) towers[s.net] += use;
       else zones[s.net] += use;
     }
@@ -1116,7 +1151,7 @@ export class Sim {
       if (!s) continue;
       const before = s.power;
       if (s.net < 0) s.power = this.output(s) > 0 ? 1 : 0;
-      else if (isSite(s.kind) || (isService(s.kind) && KINDS[s.kind].power)) s.power = Math.max(0, Math.min(1, (supply[s.net] - towers[s.net]) / Math.max(0.01, sites[s.net])));
+      else if (isSite(s.kind) || s.kind === 'foundry' || (isService(s.kind) && KINDS[s.kind].power)) s.power = Math.max(0, Math.min(1, (supply[s.net] - towers[s.net]) / Math.max(0.01, sites[s.net])));
       else if (KINDS[s.kind].power) s.power = supply[s.net] <= 0 ? 0 : Math.min(1, supply[s.net] / Math.max(0.01, towers[s.net]));
       else if (isZoned(s.kind)) {
         const spare = Math.max(0, supply[s.net] - towers[s.net] - sites[s.net]);
@@ -1155,15 +1190,15 @@ export class Sim {
   private spread() {
     this.cover.fill(0);
     for (const s of this.structs) {
-      if (!s || !isService(s.kind) || s.power <= 0.5) continue;
-      const bit = s.kind === 'park' ? 1 : s.kind === 'fire' ? 2 : s.kind === 'clinic' ? 4 : 0;
+      if (!s || !(isService(s.kind) || s.kind === 'farm') || s.power <= 0.5) continue;
+      const bit = s.kind === 'park' ? 1 : s.kind === 'fire' ? 2 : s.kind === 'clinic' ? 4 : s.kind === 'farm' ? 8 : 0;
       if (bit) for (const i of this.around(s.kind, s.x, s.z)) this.cover[i] |= bit;
     }
   }
 
   /** Every tile that a service placed here would reach. */
-  *around(kind: ServiceKind, x: number, z: number): Generator<number> {
-    const r = SERVICES[kind].radius, half = KINDS[kind].size / 2, cx = x + half, cz = z + half;
+  *around(kind: ServiceKind | 'farm', x: number, z: number): Generator<number> {
+    const r = kind === 'farm' ? FARM.radius : SERVICES[kind].radius, half = KINDS[kind].size / 2, cx = x + half, cz = z + half;
     if (!r) return;
     for (let tz = Math.floor(cz - r); tz <= cz + r; tz++)
       for (let tx = Math.floor(cx - r); tx <= cx + r; tx++) if (inside(tx, tz) && Math.hypot(tx + 0.5 - cx, tz + 0.5 - cz) <= r) yield idx(tx, tz);
@@ -1172,7 +1207,7 @@ export class Sim {
   /** How good a home is to live in, from 0 to 1. Shops and services raise it, and pollution lowers it. */
   appeal(s: Struct): number {
     const i = idx(s.x, s.z), c = this.cover[i];
-    const n = (this.traffic.shopNear(this.roadNear(s.x, s.z)) ? APPEAL.shop : 0) + (c & 1 ? SERVICES.park.appeal : 0) + (c & 2 ? SERVICES.fire.appeal : 0) + (c & 4 ? SERVICES.clinic.appeal : 0);
+    const n = (this.traffic.shopNear(this.roadNear(s.x, s.z)) ? APPEAL.shop : 0) + (c & 1 ? SERVICES.park.appeal : 0) + (c & 2 ? SERVICES.fire.appeal : 0) + (c & 4 ? SERVICES.clinic.appeal : 0) + (c & 8 ? FARM.appeal : 0);
     return Math.max(0, Math.min(1, n - this.waste[i] * APPEAL.waste));
   }
 
@@ -1224,7 +1259,7 @@ export class Sim {
     // Jams cost money: late workers and late goods.
     const gross = (homesLit * TAX.home + (sales * TAX.shop + craft * TAX.work) * staffed * (this.policies.rationing ? 1 - RATION_LOSS : 1)) * (0.35 + 0.65 * this.traffic.flow) / (1 + people / (CROWD * (this.charters.has('highrise') ? CHARTER.highriseCrowd : 1)));
     const kept = (this.policies.conscription ? 0.8 : 1) * (this.policies.curfew && this.attacking ? 0.5 : 1);
-    this.income = gross * kept + this.sales - upkeep - roads * 0.15;
+    this.income = gross * kept + this.sales + this.crops - upkeep - roads * 0.15;
     // New arrivals come even without jobs at first, so a small town can always restart.
     this.want.home = jobs * 1.05 + 40 - people;
     this.want.shop = people * 0.4 + 6 - shop;
@@ -1922,7 +1957,7 @@ export class Sim {
           if (s.ammo <= 0 && s.cool <= 0) this.dry += DT;
           continue;
         }
-        const range = this.range(s), might = 1 + (s.level - 1) * TOWER_UP.damage;
+        const range = this.range(s), might = (1 + (s.level - 1) * TOWER_UP.damage) * (s.kind === 'arc' ? 1 : this.shot);
         const x = s.x + 0.5, z = s.z + 0.5;
         if (s.kind === 'gun') {
           const w = WEAPONS.gun;
@@ -1997,7 +2032,7 @@ export class Sim {
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
       rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
-      timber: this.timber, stone: this.stone, gorged: this.gorged, peak: this.peak, added: this.added,
+      timber: this.timber, stone: this.stone, ore: this.ore, soil: [...this.soil].flatMap((k, i) => (k ? [[i, k] as [number, number]] : [])), gorged: this.gorged, peak: this.peak, added: this.added,
       goals: [...this.goalsDone], feats: [...this.feats],
     };
   }
@@ -2013,6 +2048,7 @@ export class Sim {
     const before = d.timber === undefined;
     g.timber = d.timber ?? STORE.hall;
     g.stone = d.stone ?? STORE.hall;
+    g.ore = d.ore ?? 0;
     for (const [i, k] of d.added ?? []) g.terrain[i] = k;
     g.added = d.added ?? [];
     g.gorged = d.gorged ?? 0;
@@ -2032,6 +2068,8 @@ export class Sim {
     for (const [i, k] of d.zones) g.zone[i] = k;
     for (const [kind, x, z, level, hp, ammo] of d.structs) Object.assign(g.addStruct(kind, x, z, before && isBarrier(kind) ? 2 : level), before && isBarrier(kind) ? {} : { hp, ammo: ammo ?? 1 });
     if (before) g.added = enrich(g.terrain, d.seed, (i) => g.busy(i));
+    // Towns from before there was ore get their patches where they have not built yet.
+    g.survey(d.soil ?? seams(g.terrain, d.seed, (i) => g.busy(i)));
     g.owners.set(d.owners);
     g.hive = { ...g.hive, ...d.hive };
     // Before the long campaign the hive died after three strikes. Give older towns the new ending in proportion.

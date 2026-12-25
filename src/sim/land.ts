@@ -1,23 +1,24 @@
-import { HOME_SECTOR, SITES, T, idx, inside, sectorCentre, type SiteKind } from './config';
+import { HIVE_SECTOR, HOME_SECTOR, SECTORS, SECTOR_DEFS, SITES, Soil, T, TILES, idx, inside, sectorCentre, type SiteKind } from './config';
 import { hash01 } from './rng';
 
 /** Tiles of the right ground within reach of a 2x2 site whose near corner is at (x, z). `taken` tiles do not count. */
-export function* reach(terrain: Uint8Array, kind: SiteKind, x: number, z: number, taken: (i: number) => boolean): Generator<number> {
+export function* reach(terrain: Uint8Array, soil: Uint8Array, kind: SiteKind, x: number, z: number, taken: (i: number) => boolean): Generator<number> {
   const { ground, radius } = SITES[kind], cx = x + 1, cz = z + 1, r = Math.ceil(radius);
   for (let tz = z - r; tz <= z + 1 + r; tz++)
     for (let tx = x - r; tx <= x + 1 + r; tx++) {
       if (!inside(tx, tz) || Math.hypot(tx + 0.5 - cx, tz + 0.5 - cz) > radius) continue;
       const i = idx(tx, tz);
-      if (terrain[i] === ground && !taken(i)) yield i;
+      if ((ground < Soil.Ore ? terrain[i] : terrain[i] === T.Grass && soil[i]) === ground && !taken(i)) yield i;
     }
 }
 
 /** How well a site with this many tiles in reach works: 1 is a full site, and a very good one does better. */
 export const siteShare = (kind: SiteKind, tiles: number) => Math.min(SITES[kind].best, tiles / SITES[kind].need);
 
+const NONE = new Uint8Array(TILES);
 const share = (t: Uint8Array, kind: SiteKind, x: number, z: number) => {
   let n = 0;
-  for (const _ of reach(t, kind, x, z, () => false)) n++;
+  for (const _ of reach(t, NONE, kind, x, z, () => false)) n++;
   return siteShare(kind, n);
 };
 
@@ -69,4 +70,51 @@ export function enrich(terrain: Uint8Array, seed: number, taken: (i: number) => 
     if (best(kind, 14, 30) < 1.1) add(kind, 17, 25, big, kind === 'quarry' ? 3 : 4, true);
   }
   return changed;
+}
+
+/**
+ * Lays ore seams and fertile fields on open grass. The home sector gets a poor patch of each a short walk from the hall
+ * and a rich one further out, the ore towards the hive. Every other sector has one of each, and three of its speciality.
+ * Returns the tiles, which are kept in the save.
+ */
+export function seams(terrain: Uint8Array, seed: number, taken: (i: number) => boolean): [number, number][] {
+  const out: [number, number][] = [], used = new Set<number>(), middles: [number, number][] = [];
+  const open = (x: number, z: number) => inside(x, z) && terrain[idx(x, z)] === T.Grass && !taken(idx(x, z)) && !used.has(idx(x, z));
+  let salt = 0;
+  const lay = (sector: number, soil: Soil, near: number, far: number, size: number, side: boolean) => {
+    const [cx, cz] = sectorCentre(sector), wide = Math.ceil(size);
+    let at: [number, number] | null = null, top = 0;
+    salt++;
+    for (let k = 0; k < 300; k++) {
+      const a = hash01(seed * 17 + salt * 1009 + k) * Math.PI * 2, d = near + hash01(seed * 5 + salt * 211 + k * 3) * (far - near);
+      const x = Math.round(cx + Math.cos(a) * d), z = Math.round(cz + Math.sin(a) * d);
+      if (Math.abs(x - cx) + wide > 27 || Math.abs(z - cz) + wide > 27 || middles.some(([mx, mz]) => Math.hypot(mx - x, mz - z) < 9)) continue;
+      let ok = 0, all = 0;
+      for (let dz = -wide; dz <= wide; dz++) for (let dx = -wide; dx <= wide; dx++) if (Math.hypot(dx, dz) <= size) { all++; if (open(x + dx, z + dz)) ok++; }
+      // The hive is to the north-east.
+      const s = ok / all + (side ? ((x - cx) - (z - cz)) / 120 : 0) + hash01(k + salt * 31) * 0.05;
+      if (s > top) { top = s; at = [x, z]; }
+    }
+    if (!at) return;
+    middles.push(at);
+    for (let dz = -wide; dz <= wide; dz++)
+      for (let dx = -wide; dx <= wide; dx++) {
+        const x = at[0] + dx, z = at[1] + dz;
+        if (Math.hypot(dx, dz) > size - hash01(x * 71 + z * 131 + seed) * 0.9 || !open(x, z)) continue;
+        used.add(idx(x, z));
+        out.push([idx(x, z), soil]);
+      }
+  };
+  // The rich ones need the most room, so they choose first.
+  lay(HOME_SECTOR, Soil.Fertile, 17, 24, 4.3, false);
+  lay(HOME_SECTOR, Soil.Ore, 18, 24, 3.7, true);
+  lay(HOME_SECTOR, Soil.Fertile, 13, 17, 2.9, false);
+  lay(HOME_SECTOR, Soil.Ore, 14, 18, 2.4, false);
+  for (let s = 0; s < SECTORS * SECTORS; s++) {
+    if (s === HOME_SECTOR || s === HIVE_SECTOR) continue;
+    const { perk } = SECTOR_DEFS[s];
+    for (let k = 0; k < (perk === 'ore' ? 3 : 1); k++) lay(s, Soil.Ore, 8, 22, 3.7, false);
+    for (let k = 0; k < (perk === 'farm' ? 3 : 1); k++) lay(s, Soil.Fertile, 8, 22, 4.3, false);
+  }
+  return out;
 }

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { N, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
+import { N, Soil, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
 import type { Sim, SimEvent, Struct } from '../sim/sim';
 import { dress } from './env';
@@ -307,6 +307,15 @@ export class Buildings {
         if (sim.terrain[i] > T.Forest || sim.at[i] || sim.road[i]) continue;
         this.batches.spire.add(place(px, 0, pz, a * 5, 0.6 + hash01(k * 7) * 1.7), this.white, 1);
       }
+    }
+    for (let i = 0; i < TILES; i++) {
+      if (sim.soil[i] !== Soil.Ore || hash01(i * 5) > 0.55 || sim.terrain[i] !== T.Grass || sim.at[i] || sim.road[i] || sim.zone[i]) continue;
+      this.batches.seam.add(place((i % N) + 0.5, 0, Math.floor(i / N) + 0.5, hash01(i) * 6.28, 0.7 + hash01(i * 7) * 0.6), this.white, 1);
+    }
+    for (const i of sim.fields) {
+      // Neighbouring strips grow different things.
+      const x = i % N, z = Math.floor(i / N);
+      this.batches.crop.add(place(x + 0.5, 0.02, z + 0.5, 0), this.tint.set([0x86a83a, 0xd9b648, 0x5f9440][Math.floor(x / 2 + (z >> 2)) % 3]), 1);
     }
     this.lightUp();
     this.showSeen();

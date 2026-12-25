@@ -76,7 +76,9 @@ body.goal { --goal: 51px; }
 /* Locked tools stay readable, because they say when they open. */
 .cards button:disabled { opacity: 1; color: var(--dim); background: #f6f7f4; }
 .cards button:disabled svg { opacity: .45; }
-.cards.many button { font-size: 14px; }
+/* With six or more tools, each card is as wide as its name needs. */
+.cards.many { grid-auto-columns: auto; gap: 5px; }
+.cards.many button { font-size: 14px; padding: 8px 3px; }
 .cards button small { font-size: 14px; color: var(--dim); }
 .cards .on { background: var(--city); color: #fff; }
 .cards .on small { color: #d8f3ef; }

@@ -344,6 +344,7 @@ export class Effects {
         // Not on fire yet, or stone that never will be: a thread of smoke is enough to say it is hurt.
         this.smoke.add({ x: x + rnd(-0.2, 0.2), y: s.size > 1 ? 1.1 : 0.7, z: z + rnd(-0.2, 0.2), vy: rnd(0.5, 0.9), vx: 0.3, vz: 0.12, size: 0.12, grow: 0.5, life: rnd(1.2, 2.2), r: 0.18, g: 0.17, b: 0.17, a: 0.5 });
       } else if (puff && s.power > 0 && eye.span < 60) {
+        if (s.kind === 'foundry' && s.power > 0.5 && Math.random() < 0.35) this.smoke.add({ x: x + 0.78, y: 1.8, z: z - 0.7, vy: 0.6, vx: rnd(0.2, 0.4), vz: 0.12, size: 0.12, grow: 0.7, life: 2.6, r: 0.4, g: 0.36, b: 0.34, a: 0.45 });
         if (s.kind === 'coal' && Math.random() < 0.5) for (const [dx, dz] of [[-0.9, -1.05], [-0.3, -1.05]]) this.smoke.add({ x: x + dx, y: 2.75, z: z + dz, vy: 0.75, vx: rnd(0.25, 0.45), vz: 0.15, size: 0.18, grow: 0.95, life: 3.4, r: 0.45, g: 0.43, b: 0.42, a: 0.5 });
         else if (s.kind === 'work' && Math.random() < 0.09) this.smoke.add({ x, y: s.level > 3 ? 3 : 0.75 + s.level * 0.4, z, vy: 0.5, vx: rnd(0.2, 0.4), vz: 0.12, size: 0.1, grow: 0.5, life: 2.6, r: 0.62, g: 0.6, b: 0.58, a: 0.36 });
         else if (s.kind === 'home' && s.level === 1 && s.id % 3 === 0 && life > 0 && eye.span < 26 && Math.random() < 0.06) this.smoke.add({ x, y: 0.75, z, vy: 0.35, vx: rnd(0.12, 0.22), vz: 0.08, size: 0.05, grow: 0.22, life: 2.4, r: 0.8, g: 0.8, b: 0.8, a: 0.4 });

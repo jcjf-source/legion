@@ -1,6 +1,6 @@
 import { STYLES, type StyleId } from '../view/style';
 import {
-  AGES, AVENUE_COST, CHARTERS, CLEAN_PAY, FOCUS, TOWER_UP, MAX_TOWER, DAY, N, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, Z, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, APPEAL, FIRE_MEND, MARKET, SCHOOL, SERVICES, SITES, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, sectorAt, sectorCentre,
+  AGES, AVENUE_COST, CHARTERS, CLEAN_PAY, FOCUS, TOWER_UP, MAX_TOWER, DAY, N, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, Z, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, APPEAL, FARM, FIRE_MEND, FOUNDRY, type Material, type SiteKind, MARKET, SCHOOL, SERVICES, SITES, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, sectorAt, sectorCentre,
 } from '../sim/config';
 import { isService, isSite, isZoned, type Plan, type Sim, type SimEvent, type Struct, type Tool } from '../sim/sim';
 import type { Level } from '../view/camera';
@@ -13,8 +13,9 @@ import type { Goal } from '../sim/goals';
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
 const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLocaleString('en')}`;
 
-const TERRAIN = { sawmill: 'woods', quarry: 'rock' };
-const MADE = { sawmill: 'timber', quarry: 'stone' } as const;
+const TERRAIN = { sawmill: 'woods', quarry: 'rock', mine: 'ore', farm: 'fertile ground' };
+/** What a site brings in, in words. */
+const yields = (k: SiteKind, n: number) => (SITES[k].makes ? `${n.toFixed(1)} ${SITES[k].makes}` : money(n));
 /** A price with whatever materials go with it. */
 const price = (cash: number, timber: number, stone: number) => [money(cash), timber && `${timber} timber`, stone && `${stone} stone`].filter(Boolean).join(', ');
 
@@ -33,11 +34,14 @@ const GROUPS: { id: string; name: string; tools: ToolCard[] }[] = [
   { id: 'resources', name: 'Resources', tools: [
     { tool: 'sawmill', name: 'Sawmill', icon: 'sawmill', note: `$${KINDS.sawmill.cost}`, help: `Cuts timber for walls and towers. Put it by the woods, near a road. Needs ${KINDS.sawmill.power} power.` },
     { tool: 'quarry', name: 'Quarry', icon: 'quarry', note: `$${KINDS.quarry.cost}`, help: `Breaks stone for strong walls and level 3 towers. Put it by the rocks, near a road. Needs ${KINDS.quarry.power} power.` },
-    { tool: 'warehouse', name: 'Warehouse', icon: 'warehouse', note: `$${KINDS.warehouse.cost}`, help: `Room for ${STORE.warehouse} more timber and stone. Stores over half full also pay for up to half of any rebuilding.` }] },
+    { tool: 'farm', name: 'Farm', icon: 'farm', note: `$${KINDS.farm.cost}`, help: `Earns steady money and feeds nearby homes, which raises their appeal. Put it on fertile ground. Needs ${KINDS.farm.power} power.` },
+    { tool: 'mine', name: 'Mine', icon: 'mine', note: `$${KINDS.mine.cost}`, help: `Digs ore for a foundry, or to sell. Put it on an ore seam, near a road. Needs ${KINDS.mine.power} power.` },
+    { tool: 'foundry', name: 'Foundry', icon: 'foundry', note: `$${KINDS.foundry.cost}`, help: `Uses ${FOUNDRY.ore} ore a day to make guns and mortars hit ${Math.round(FOUNDRY.hit * 100)}% harder. Up to ${FOUNDRY.most} count. Makes waste, and needs ${KINDS.foundry.power} power.` },
+    { tool: 'warehouse', name: 'Warehouse', icon: 'warehouse', note: `$${KINDS.warehouse.cost}`, help: `Room for ${STORE.warehouse} more of each material. Stores over half full also pay for up to half of any rebuilding.` }] },
   { id: 'services', name: 'Services', tools: [
     { tool: 'park', name: 'Park', icon: 'park', note: `$${KINDS.park.cost}`, help: 'Homes near it pay more, and it soaks up waste. Put it among homes, near a road.' },
     { tool: 'fire', name: 'Fire station', icon: 'fire', note: `$${KINDS.fire.cost}`, help: `Mends everything near it during a siege, and raises the appeal of homes. Needs ${KINDS.fire.power} power.` },
-    { tool: 'market', name: 'Market', icon: 'market', note: `$${KINDS.market.cost}`, help: `Buys and sells timber and stone. Tap it to trade. Needs ${KINDS.market.power} power.` },
+    { tool: 'market', name: 'Market', icon: 'market', note: `$${KINDS.market.cost}`, help: `Buys and sells timber, stone and ore. Tap it to trade. Needs ${KINDS.market.power} power.` },
     { tool: 'clinic', name: 'Clinic', icon: 'clinic', note: `$${KINDS.clinic.cost}`, help: `Homes lost near it fill up again after a siege, and it raises their appeal. Needs ${KINDS.clinic.power} power.` },
     { tool: 'school', name: 'School', icon: 'school', note: `$${KINDS.school.cost}`, help: `Takes ${SCHOOL.off * 100}% off all research. Up to ${SCHOOL.most} schools count. Needs ${KINDS.school.power} power.` }] },
   { id: 'defence', name: 'Defence', tools: [
@@ -95,7 +99,7 @@ export class UI {
         <button data-level="sector" aria-label="Sector view">${icon('sector')}</button>
       </div>
       <div class="stack">
-        <button id="overlay" aria-label="Show power, traffic, waste or appeal on the map">${icon('layers')}</button>
+        <button id="overlay" aria-label="Show power, traffic, waste, appeal or good ground on the map">${icon('layers')}</button>
         <button id="city" aria-label="Research and policies">${icon('city')}<i hidden></i></button>
         <button id="menu" aria-label="Menu">${icon('menu')}</button>
       </div>`;
@@ -119,12 +123,13 @@ export class UI {
     $('#overlay').onclick = () => {
       // Only the newest map key is worth reading.
       document.querySelectorAll('#messages .key').forEach((e) => e.remove());
-      const next: Record<Overlay, Overlay> = { none: 'power', power: 'traffic', traffic: 'waste', waste: 'appeal', appeal: 'none' };
+      const next: Record<Overlay, Overlay> = { none: 'power', power: 'traffic', traffic: 'waste', waste: 'appeal', appeal: 'soil', soil: 'none' };
       this.setOverlay(next[host.world.overlay]);
       if (host.world.overlay === 'power') this.say('Power: yellow is supplied, red is dark, grey roads carry nothing.', 'info');
       if (host.world.overlay === 'traffic') this.say('Traffic: green flows, red is jammed. Towers show how much ammo they hold.', 'info');
       if (host.world.overlay === 'waste') this.say('Waste: purple areas feed the hive and stop homes growing.', 'info');
       if (host.world.overlay === 'appeal') this.say('Appeal: green homes pay the most, red ones the least. Blue ground is reached by a service.', 'info');
+      if (host.world.overlay === 'soil') this.say('Ground: orange is ore for a mine, and green is fertile, for a farm.', 'info');
       if (host.world.overlay !== 'none') $('#messages').lastElementChild!.classList.add('key');
     };
     $('#levels').onclick = (e) => {
@@ -178,7 +183,8 @@ export class UI {
     const { rig } = this.host.world;
     // Building works at street and district zoom, so come down from the sector map.
     if (t && rig.level === 'sector') rig.goTo(rig.x, rig.z, 60);
-    if (t === 'turbine' || t === 'coal' || t === 'sawmill' || t === 'quarry') this.setOverlay('power');
+    if (t === 'turbine' || t === 'coal' || t === 'sawmill' || t === 'quarry' || t === 'foundry') this.setOverlay('power');
+    else if (t === 'mine' || t === 'farm') this.setOverlay('soil');
     else if (t === 'avenue' || t === 'depot' || t === 'warehouse') this.setOverlay('traffic');
     else if (t && isService(t) && SERVICES[t].radius) this.setOverlay('appeal');
     else if (this.host.world.overlay !== 'none' && this.host.world.overlay !== 'waste') this.setOverlay('none');
@@ -273,13 +279,13 @@ export class UI {
   }
   private warned = 0;
 
-  range(t: Tool): number { return t in WEAPONS ? WEAPONS[t as keyof typeof WEAPONS].range : t === 'sawmill' || t === 'quarry' ? SITES[t].radius : isService(t) ? SERVICES[t].radius : 0; }
+  range(t: Tool): number { return t in WEAPONS ? WEAPONS[t as keyof typeof WEAPONS].range : isSite(t as Kind) ? SITES[t as SiteKind].radius : isService(t) ? SERVICES[t].radius : 0; }
 
   /** The ground a planned site would work, or the homes a planned service would reach, to light up on the map. */
   land(p: Plan | null): number[] {
     const { sim } = this.host;
     if (p && isService(p.tool) && p.tiles[0]?.ok) return [...sim.around(p.tool, p.tiles[0].x, p.tiles[0].z)].filter((i) => sim.at[i] && sim.structs[sim.at[i] - 1]!.kind === 'home');
-    return p && (p.tool === 'sawmill' || p.tool === 'quarry') && p.tiles[0]?.ok ? sim.siteLand(p.tool, p.tiles[0].x, p.tiles[0].z) : [];
+    return p && isSite(p.tool as Kind) && p.tiles[0]?.ok ? sim.siteLand(p.tool as SiteKind, p.tiles[0].x, p.tiles[0].z) : [];
   }
 
   /** What a planned site would bring in, before its road is counted, or how many homes a service would reach for the first time. */
@@ -288,9 +294,9 @@ export class UI {
       const homes = this.land(p), bit = p.tool === 'park' ? 1 : p.tool === 'fire' ? 2 : 4, fresh = homes.filter((i) => !(this.host.sim.cover[i] & bit)).length;
       return `Reaches ${homes.length} ${homes.length === 1 ? 'home' : 'homes'}${homes.length && fresh < homes.length ? `, ${fresh || 'none'} of them new` : ''}. `;
     }
-    if (p.tool !== 'sawmill' && p.tool !== 'quarry') return '';
-    const share = this.host.sim.siteAt(p.tool, p.tiles[0].x, p.tiles[0].z);
-    return `Up to ${(SITES[p.tool].perDay * share).toFixed(1)} ${MADE[p.tool]} a day here${share >= 1.2 ? ', a rich spot' : share < 0.5 ? ', a poor spot' : ''}. `;
+    if (!isSite(p.tool as Kind)) return '';
+    const kind = p.tool as SiteKind, share = this.host.sim.siteAt(kind, p.tiles[0].x, p.tiles[0].z);
+    return `Up to ${yields(kind, SITES[kind].perDay * share)} a day here${share >= 1.2 ? ', a rich spot' : share < 0.5 ? ', a poor spot' : ''}. `;
   }
 
   showPlan(p: Plan | null) {
@@ -332,7 +338,7 @@ export class UI {
     const a = el.closest<HTMLElement>('[data-do]')?.dataset.do;
     if (a === 'close') this.closeTray();
     if (a?.startsWith('deal:')) {
-      const [, m, n] = a.split(':'), why = sim.deal(m as 'timber' | 'stone', +n);
+      const [, m, n] = a.split(':'), why = sim.deal(m as Material, +n);
       if (why) this.say(`${why}.`, 'bad'); else this.host.sound.ui('tap');
       this.refresh();
     }
@@ -546,7 +552,7 @@ export class UI {
     const { rig } = this.host.world;
     if (typeof lead === 'object') {
       this.offer(GROUPS.find((g) => g.tools.some((c) => c.tool === lead.tool))!.id, lead.tool)();
-      if (lead.tool === 'sawmill' || lead.tool === 'quarry') this.showSite(lead.tool);
+      if (isSite(lead.tool as Kind)) this.showSite(lead.tool as SiteKind);
     }
     else if (lead === 'trail') { this.offer('defence', 'gun')(); const at = this.trailhead(); if (at) rig.goTo(at[0], at[1], 24); }
     else if (lead === 'towers') {
@@ -558,7 +564,7 @@ export class UI {
   }
 
   /** Moves the map to the best ground for a new site, and says if a road is needed first. */
-  private showSite(kind: 'sawmill' | 'quarry') {
+  private showSite(kind: SiteKind) {
     const { sim, world } = this.host, at = sim.bestSite(kind);
     if (!at) return;
     world.rig.goTo(at.x + 1, at.z + 1, 24);
@@ -632,7 +638,7 @@ export class UI {
         const kind = sim.towerMaterial(held)[0] > sim.timber ? 'sawmill' : 'quarry';
         if (!kinds[kind] && !sim.locked(kind) && goal !== kind && sim.money > KINDS[kind].cost) {
           this.lead = () => { this.offer('resources', kind)(); this.showSite(kind); };
-          return `Your towers need ${MADE[kind]} to improve. Tap here to build a ${kind}.`;
+          return `Your towers need ${SITES[kind].makes} to improve. Tap here to build a ${kind}.`;
         }
       }
       if (hurt && !weak && sim.money > 1500) { this.lead = this.offer('defence', null); return `You have ${money(Math.floor(sim.money))} to spend. Add more towers along the pink trail before siege ${sim.siege + 1}.`; }
@@ -701,8 +707,8 @@ export class UI {
 
   /** What is in store and what comes in, in one line. */
   private stock(): string {
-    const { sim } = this.host, row = (m: 'timber' | 'stone') => `${Math.floor(sim[m])} ${m}, +${sim.haul[m].toFixed(1)} a day`;
-    return `${row('timber')}. ${row('stone')}. ${sim.sales >= 1 ? `Stores are full, so the rest is sold for ${money(sim.sales)} a day` : `Room for ${sim.room} of each`}.`;
+    const { sim } = this.host, row = (m: Material) => `${Math.floor(sim[m])} ${m}, +${sim.haul[m].toFixed(1)} a day`;
+    return `${row('timber')}. ${row('stone')}. ${sim.ore >= 1 || sim.haul.ore ? `${row('ore')}. ` : ''}${sim.sales >= 1 ? `Stores are full, so the rest is sold for ${money(sim.sales)} a day` : `Room for ${sim.room} of each`}.`;
   }
 
   private structCard(s: Struct): string {
@@ -725,12 +731,22 @@ export class UI {
     if (s.kind === 'depot') lines.push(s.power > 0 ? 'Sends ammo to every tower it can reach by road.' : 'Closed: it has no power.');
     if (isSite(s.kind)) {
       const n = sim.landOf(s), brings = sim.brings(s);
-      lines.push(brings ? `Brings in ${brings.toFixed(1)} ${MADE[s.kind]} a day from ${n} ${n === 1 ? 'tile' : 'tiles'} of ${TERRAIN[s.kind]}.` : n ? `Works ${n} ${n === 1 ? 'tile' : 'tiles'} of ${TERRAIN[s.kind]}, but nothing is coming in.` : `No free ${TERRAIN[s.kind]} left in reach.`);
+      lines.push(brings ? `${SITES[s.kind].makes ? 'Brings in' : 'Earns'} ${yields(s.kind, brings)} a day from ${n} ${n === 1 ? 'tile' : 'tiles'} of ${TERRAIN[s.kind]}.` : n ? `Works ${n} ${n === 1 ? 'tile' : 'tiles'} of ${TERRAIN[s.kind]}, but nothing is coming in.` : `No free ${TERRAIN[s.kind]} left in reach.`);
       if (s.power > 0 && n && !brings) lines.push('No road leads from here to the city hall or a warehouse.');
+    }
+    if (s.kind === 'farm') {
+      const homes = [...sim.around('farm', s.x, s.z)].filter((i) => sim.at[i] && sim.structs[sim.at[i] - 1]!.kind === 'home').length;
+      lines.push(`Fresh food adds ${FARM.appeal * 100}% appeal to homes within reach: ${homes} so far.`);
+    }
+    if (s.kind === 'mine') lines.push(`You have ${Math.floor(sim.ore)} ore. A foundry or a market can use it.`);
+    if (s.kind === 'foundry') {
+      const hit = Math.round((sim.shot - 1) * 100), all = sim.structs.filter((o) => o?.kind === 'foundry').length;
+      if (s.power > 0 && sim.traffic.haulRate(sim, s) <= 0) lines.push('No road leads from here to the city hall or a warehouse, so no ore can reach it.');
+      else lines.push(`Uses ${FOUNDRY.ore} ore a day. You have ${Math.floor(sim.ore)}, with ${sim.haul.ore.toFixed(1)} coming in.`, hit ? `Guns and mortars hit ${hit}% harder${all > 1 ? ` with all your foundries, and ${FOUNDRY.most} is the most that count` : ''}.` : 'With ore and power, guns and mortars would hit harder.');
     }
     if (s.kind === 'home') {
       const near = (bit: number) => (sim.cover[s.z * N + s.x] & bit) > 0, a = Math.round(sim.appeal(s) * 100);
-      const has = [sim.traffic.shopNear(sim.roadNear(s.x, s.z)) && 'shops', near(1) && 'a park', near(2) && 'a fire station', near(4) && 'a clinic'].filter(Boolean) as string[];
+      const has = [sim.traffic.shopNear(sim.roadNear(s.x, s.z)) && 'shops', near(1) && 'a park', near(2) && 'a fire station', near(4) && 'a clinic', near(8) && 'a farm'].filter(Boolean) as string[];
       const dirty = sim.waste[s.z * N + s.x] * APPEAL.waste > 0.05;
       lines.push(`Appeal ${a}%${has.length ? `, thanks to ${has.join(', ').replace(/, ([^,]*)$/, ' and $1')}` : ''}${dirty ? `${has.length ? ',' : ''} but pollution lowers it` : ''}. More appeal means more income${s.level === 4 ? ', and people in landmarks pay the most' : ''}.`);
     }
@@ -742,7 +758,7 @@ export class UI {
     }
     if (s.kind === 'school') lines.push(`Research costs ${Math.round(SCHOOL.off * 100)}% less.`);
     if (s.kind === 'market') lines.push(`Charges $${MARKET.buy} a load and pays $${MARKET.sell}. ${this.stock()}`);
-    if (s.kind === 'warehouse') lines.push(`Room for ${STORE.warehouse} timber and ${STORE.warehouse} stone. ${this.stock()}`);
+    if (s.kind === 'warehouse') lines.push(`Room for ${STORE.warehouse} of each material. ${this.stock()}`);
     if (s.kind === 'wall') lines.push('Holds back anything that cannot climb.');
     if (s.kind === 'gate') lines.push('Lets traffic through. Weaker than a wall.');
     if (s.kind === 'hall') lines.push('If it falls, the city falls.');
@@ -758,7 +774,7 @@ export class UI {
     const same = tower && !wait ? sim.structs.filter((o) => o && o.kind === s.kind && o.level === s.level).length : 0;
     const can = Math.floor(Math.min(sim.money / cost, timber ? sim.timber / timber : Infinity, stone ? sim.stone / stone : Infinity)), some = Math.min(same, Math.max(1, can));
     const all = same > 1 ? `<button class="btn plain" data-do="all" ${can < 1 ? 'disabled' : ''}>Improve ${same <= can ? 'all ' : ''}${some}: ${price(cost * some, timber * some, stone * some)}</button>` : '';
-    const deals = s.kind === 'market' ? (['timber', 'stone'] as const).flatMap((m) => [1, -1].map((way) => {
+    const deals = s.kind === 'market' ? (['timber', 'stone', ...(sim.ore >= 1 || sim.haul.ore || sim.structs.some((o) => o?.kind === 'foundry') ? ['ore' as const] : [])] as Material[]).flatMap((m) => [1, -1].map((way) => {
       const n = MARKET.lot, off = !sim.trading || (way > 0 ? sim.money < n * MARKET.buy || sim[m] + n > sim.room : sim[m] < n);
       return `<button class="btn plain" data-do="deal:${m}:${way * n}" ${off ? 'disabled' : ''}>${way > 0 ? 'Buy' : 'Sell'} ${n} ${m}, ${money(n * (way > 0 ? MARKET.buy : MARKET.sell))}</button>`;
     })).join('') : '';

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, idx, sectorCentre } from '../src/sim/config';
+import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, FARM, FOUNDRY, SITES, type SiteKind, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
 import { GOALS } from '../src/sim/goals';
 import { Sim, isZoned, type Struct } from '../src/sim/sim';
@@ -811,7 +811,7 @@ describe('goals', () => {
 describe('timber and stone', () => {
   const rich = (seed = 7) => { const g = new Sim(seed); g.siege = 5; g.money = 1e5; g.timber = g.stone = 200; return g; };
   /** Builds a site on the best ground, with a road from the hall's street and power to run it. */
-  const dig = (g: Sim, kind: 'sawmill' | 'quarry') => {
+  const dig = (g: Sim, kind: SiteKind) => {
     const at = g.bestSite(kind)!;
     build(g, 'road', hx + 2, hz + 2, at.x + 2, at.z);
     build(g, 'turbine', hx + 4, hz + 3);
@@ -828,6 +828,7 @@ describe('timber and stone', () => {
       const g = new Sim(seed), mill = g.bestSite('sawmill'), quarry = g.bestSite('quarry');
       expect(mill?.share ?? 0, `woods on ${seed}`).toBeGreaterThan(0.5);
       expect(quarry?.share ?? 0, `rock on ${seed}`).toBeGreaterThan(0.5);
+      for (const kind of ['farm', 'mine'] as const) expect(g.bestSite(kind)?.share ?? 0, `${kind} on ${seed}`).toBeGreaterThan(0.5);
       expect(g.routes()[0].length, `route on ${seed}`).toBeGreaterThan(20);
     }
   });
@@ -967,6 +968,85 @@ test('a hive that has just wrecked a grown city sends a smaller horde next', () 
   g.gorged = 0;
   expect(plump / g.nextSize).toBeCloseTo(0.6, 1);
   expect(full).toBeGreaterThan(0);
+});
+
+describe('ore and farms', () => {
+  const rich = () => { const g = new Sim(7); g.siege = 10; g.money = 1e6; g.peak = 5000; build(g, 'coal', hx - 8, hz + 4); return g; };
+  /** Builds something by the nearest road to a spot, laying one there first. */
+  const site = (g: Sim, kind: SiteKind) => {
+    const at = g.bestSite(kind)!;
+    build(g, 'road', hx + 2, hz + 2, at.x + 2, at.z);
+    const p = g.bestSite(kind)!;
+    expect(g.apply(g.plan(kind, p.x, p.z, p.x, p.z))).toBe('');
+    run(g, 2);
+    return find(g, kind)[0];
+  };
+  const foundry = (g: Sim) => {
+    for (let d = 3; d < 14; d++) for (let dx = -d; dx <= d; dx++) for (let dz = -d; dz <= d; dz++) {
+      const p = g.plan('foundry', hx + dx, hz + dz, hx + dx, hz + dz);
+      if (p.tiles.every((t) => t.ok && !g.structAt(t.x, t.z)) && !g.apply(p)) { run(g, 1.1); return find(g, 'foundry').at(-1)!; }
+    }
+    throw new Error('no room');
+  };
+
+  test('patches are saved with the town, and an older town gets them where it has not built', () => {
+    const g = rich();
+    const d = JSON.parse(JSON.stringify(g.save()));
+    expect([...Sim.load(d).soil]).toEqual([...g.soil]);
+    delete d.soil;
+    delete d.ore;
+    const old = Sim.load(d);
+    expect(old.ore).toBe(0);
+    expect(old.bestSite('mine')!.share).toBeGreaterThan(0.8);
+    for (let i = 0; i < N * N; i++) if (old.soil[i]) expect(old.road[i] + old.at[i] + old.zone[i]).toBe(0);
+  });
+
+  test('a farm earns money and lifts nearby homes, but only on fertile ground', () => {
+    const g = rich();
+    expect(g.plan('farm', hx + 4, hz + 4, hx + 4, hz + 4).why).toContain('fertile');
+    const farm = site(g, 'farm');
+    expect(g.crops).toBeGreaterThan(50);
+    expect(g.crops).toBeLessThanOrEqual(SITES.farm.perDay * SITES.farm.best);
+    expect(g.fields.size).toBe(g.landOf(farm));
+    expect(g.haul).toMatchObject({ timber: 2, stone: 1, ore: 0 });
+    const home = find(g, 'home')[0], was = g.appeal(home), { x, z } = home;
+    // Move the farm's reach over the home by asking about the ground beside it.
+    expect([...g.around('farm', x, z)].length).toBeGreaterThan(120);
+    g.cover[idx(x, z)] |= 8;
+    expect(g.appeal(home)).toBeCloseTo(Math.min(1, was + FARM.appeal), 5);
+  });
+
+  test('a mine fills the stores with ore, and nothing in the game needs it', () => {
+    const g = rich();
+    site(g, 'mine');
+    expect(g.haul.ore).toBeGreaterThan(2);
+    run(g, DAY * 2);
+    expect(g.ore).toBeGreaterThan(4);
+    expect(g.shot).toBe(1);
+    expect(Sim.load(JSON.parse(JSON.stringify(g.save()))).ore).toBe(g.ore);
+  });
+
+  test('a foundry with ore makes guns and mortars hit harder, and two is the most that count', () => {
+    const g = rich(), one = foundry(g);
+    expect(one.power).toBeGreaterThan(0.5);
+    expect(g.shot).toBe(1);
+    g.ore = 100;
+    run(g, 1.1);
+    expect(g.shot).toBeCloseTo(1 + FOUNDRY.hit, 5);
+    expect(g.ore).toBeLessThan(100);
+    foundry(g);
+    foundry(g);
+    run(g, 1.1);
+    expect(g.shot).toBeCloseTo(1 + FOUNDRY.hit * FOUNDRY.most, 5);
+    // It runs down at the pace it says, and then the shells are ordinary again.
+    const from = g.ore;
+    run(g, DAY);
+    expect(from - g.ore).toBeCloseTo(FOUNDRY.ore * FOUNDRY.most, 0);
+    g.ore = 0;
+    run(g, 1.1);
+    expect(g.shot).toBe(1);
+    expect(g.ore).toBe(0);
+  });
 });
 
 describe('city services', () => {
