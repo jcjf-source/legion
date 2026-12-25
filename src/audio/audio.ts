@@ -54,7 +54,7 @@ type Shot = keyof typeof RULES;
 
 /** Sounds that sim events can cause, in the order used by the tallies below. */
 const HEARD = ['gun', 'arc', 'mortar', 'boom', 'lost', 'lostBig', 'die', 'breaker'] as const satisfies readonly Shot[];
-const BREED_PITCH = [1, 1.12, 0.76, 1.28, 0.6, 0.88];
+const BREED_PITCH = [1, 1.12, 0.76, 1.28, 0.6, 0.88, 1.5, 0.95, 1.18, 0.55];
 const BEDS = ['wind', 'rain', 'city', 'night', 'growl', 'chitter'] as const satisfies readonly Name[];
 type Bed = (typeof BEDS)[number];
 
@@ -350,8 +350,8 @@ export class Sound {
     for (const e of list) {
       if (e.k === 'goal') { this.ui('improve'); continue; }
       if (e.k === 'focus') { this.ui('flare', e.x, e.z); continue; }
-      const i = e.k === 'shot' ? 0 : e.k === 'arc' ? 1 : e.k === 'shell' ? 2 : e.k === 'boom' ? 3
-        : e.k === 'lost' ? (e.size > 1 ? 5 : 4) : e.k === 'die' ? (e.breed === Breed.Breaker ? 7 : 6) : -1;
+      const i = e.k === 'shot' ? 0 : e.k === 'arc' ? 1 : e.k === 'shell' ? 2 : e.k === 'boom' ? 3 : e.k === 'rifle' ? 0
+        : e.k === 'lost' ? (e.size > 1 ? 5 : 4) : e.k === 'die' ? (e.breed === Breed.Breaker || e.breed === Breed.Carrier ? 7 : 6) : -1;
       if (i < 0) continue;
       if (e.k === 'arc') this.place(e.pts[0], e.pts[1]);
       else if ('x' in e) this.place(e.x, e.z);

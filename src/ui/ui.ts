@@ -1,6 +1,6 @@
 import { STYLES, type StyleId } from '../view/style';
 import {
-  AGES, AVENUE_COST, CAMP_FROM, HOME_SECTOR, sectorsTouch, CHARTERS, CLEAN_PAY, FOCUS, TOWER_UP, MAX_TOWER, DAY, N, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, Z, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, APPEAL, FARM, FIRE_MEND, FOUNDRY, type Material, type SiteKind, MARKET, SCHOOL, SERVICES, SITES, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, sectorAt, sectorCentre,
+  AGES, AVENUE_COST, CAMP_AT, CAMP_FROM, LAIR, sectorsTouch, CHARTERS, CLEAN_PAY, FOCUS, TOWER_UP, MAX_TOWER, DAY, N, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, Z, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, APPEAL, BATTERY, FORMS, FORM_FROM, RARE, SQUAD, WATCH, FARM, FIRE_MEND, FOUNDRY, type Material, type SiteKind, MARKET, SCHOOL, SERVICES, SITES, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, sectorAt, sectorCentre,
 } from '../sim/config';
 import { isService, isSite, isZoned, type Plan, type Sim, type SimEvent, type Struct, type Tool } from '../sim/sim';
 import type { Level } from '../view/camera';
@@ -30,7 +30,8 @@ const GROUPS: { id: string; name: string; tools: ToolCard[] }[] = [
     { tool: 'zoneWork', name: 'Industry', icon: 'work', note: `$${ZONE_COST} a tile`, help: 'Drag an area beside a road. Its waste feeds the hive.' }] },
   { id: 'power', name: 'Power', tools: [
     { tool: 'turbine', name: 'Wind turbine', icon: 'turbine', note: `$${KINDS.turbine.cost}, makes ${KINDS.turbine.supply}`, help: `Clean but small, and costs $${KINDS.turbine.upkeep} a day. Place it within 2 tiles of a road.` },
-    { tool: 'coal', name: 'Coal plant', icon: 'coal', note: `${money(KINDS.coal.cost)}, makes ${KINDS.coal.supply}`, help: `Plenty of power, but it costs $${KINDS.coal.upkeep} a day, and its waste makes sieges bigger.` }] },
+    { tool: 'coal', name: 'Coal plant', icon: 'coal', note: `${money(KINDS.coal.cost)}, makes ${KINDS.coal.supply}`, help: `Plenty of power, but it costs $${KINDS.coal.upkeep} a day, and its waste makes sieges bigger.` },
+    { tool: 'battery', name: 'Battery', icon: 'battery', note: money(KINDS.battery.cost), help: `Stores spare power. When there is too little, it keeps towers firing: up to ${BATTERY.power} power for ${BATTERY.time} seconds.` }] },
   { id: 'resources', name: 'Resources', tools: [
     { tool: 'sawmill', name: 'Sawmill', icon: 'sawmill', note: `$${KINDS.sawmill.cost}`, help: `Cuts timber for walls and towers. Put it by the woods, near a road. Needs ${KINDS.sawmill.power} power.` },
     { tool: 'quarry', name: 'Quarry', icon: 'quarry', note: `$${KINDS.quarry.cost}`, help: `Breaks stone for strong walls and level 3 towers. Put it by the rocks, near a road. Needs ${KINDS.quarry.power} power.` },
@@ -50,7 +51,9 @@ const GROUPS: { id: string; name: string; tools: ToolCard[] }[] = [
     { tool: 'gun', name: 'Gun tower', icon: 'gun', note: `$${KINDS.gun.cost}`, help: `Fast shots at one target. Needs ammo and ${KINDS.gun.power} power.` },
     { tool: 'arc', name: 'Arc tower', icon: 'arc', note: `$${KINDS.arc.cost}`, help: `Shocks up to 10 at close range. No ammo, but ${KINDS.arc.power} power.` },
     { tool: 'mortar', name: 'Mortar', icon: 'mortar', note: `$${KINDS.mortar.cost}`, help: `Hits crowds from far off, but nothing close. Needs ammo and ${KINDS.mortar.power} power.` },
-    { tool: 'depot', name: 'Depot', icon: 'depot', note: money(KINDS.depot.cost), help: 'Sends ammo by road to guns and mortars. Closer is faster, and jams slow it down.' }] },
+    { tool: 'depot', name: 'Depot', icon: 'depot', note: money(KINDS.depot.cost), help: 'Sends ammo by road to guns and mortars. Closer is faster, and jams slow it down.' },
+    { tool: 'watch', name: 'Watchtower', icon: 'watch', note: `$${KINDS.watch.cost}`, help: `Towers within ${WATCH.radius} tiles reach ${Math.round((WATCH.range - 1) * 100)}% further, and it counts the special kinds in the next horde. Needs ${KINDS.watch.power} power.` },
+    { tool: 'barracks', name: 'Barracks', icon: 'barracks', note: money(KINDS.barracks.cost), help: `Sends out ${SQUAD.men} soldiers in each siege, who hold back what gets in nearby. Costs $${KINDS.barracks.upkeep} a day, and needs ${KINDS.barracks.power} power.` }] },
   { id: 'clear', name: 'Clear', tools: [
     { tool: 'clear', name: 'Clear', icon: 'clear', note: '', help: 'Drag over what you want gone. You get half the price back.' }] },
 ];
@@ -210,7 +213,7 @@ export class UI {
   private ringOf(s: Struct | null) {
     const { sim, world } = this.host;
     if (!s) { world.showRange(0, 0, 0); return; }
-    world.showRange(s.x + s.size / 2, s.z + s.size / 2, sim.range(s) || (isSite(s.kind) ? SITES[s.kind].radius : isService(s.kind) ? SERVICES[s.kind].radius : 0));
+    world.showRange(s.x + s.size / 2, s.z + s.size / 2, sim.range(s) || (isSite(s.kind) ? SITES[s.kind].radius : isService(s.kind) ? SERVICES[s.kind].radius : s.kind === 'watch' ? WATCH.radius : s.kind === 'barracks' ? SQUAD.reach : 0));
   }
 
   private select(struct: number, sector = -1) {
@@ -279,7 +282,7 @@ export class UI {
   }
   private warned = 0;
 
-  range(t: Tool): number { return t in WEAPONS ? WEAPONS[t as keyof typeof WEAPONS].range : isSite(t as Kind) ? SITES[t as SiteKind].radius : isService(t) ? SERVICES[t].radius : 0; }
+  range(t: Tool): number { return t in WEAPONS ? WEAPONS[t as keyof typeof WEAPONS].range : isSite(t as Kind) ? SITES[t as SiteKind].radius : isService(t) ? SERVICES[t].radius : t === 'watch' ? WATCH.radius : t === 'barracks' ? SQUAD.reach : 0; }
 
   /** The ground a planned site would work, or the homes a planned service would reach, to light up on the map. */
   land(p: Plan | null): number[] {
@@ -356,6 +359,12 @@ export class UI {
       else this.host.sound.ui('improve', s.x, s.z);
       this.select(this.structId);
     }
+    if (a?.startsWith('form:')) {
+      const s = sim.structs[this.structId], why = s ? sim.refit(s, +a.slice(5)) : '';
+      if (why) this.say(why, 'bad');
+      else if (s) this.host.sound.ui('improve', s.x, s.z);
+      if (s) this.select(this.structId);
+    }
     if (a === 'all') {
       const one = sim.structs[this.structId], n = one ? sim.improveAll(one) : 0;
       if (n && one) { this.say(`Improved ${n} ${KINDS[one.kind].name.toLowerCase()}${n > 1 ? 's' : ''}.`, 'good'); this.host.sound.ui('improve', one.x, one.z); }
@@ -430,7 +439,7 @@ export class UI {
     if (this.busy || !sim.attacking || !sim.count || world.rig.level === 'sector') { arrow.hidden = true; this.hordeAt = null; return; }
     if (this.slowTimer === 0 || !this.hordeAt) {
       // Whichever creature is nearest the hall matters most.
-      const hall = sim.structs.find((s) => s?.kind === 'hall'), hx = hall ? hall.x + 1.5 : 72, hz = hall ? hall.z + 1.5 : 72;
+      const hall = sim.structs.find((s) => s?.kind === 'hall'), hx = hall ? hall.x + 1.5 : N / 2, hz = hall ? hall.z + 1.5 : N / 2;
       let best = Infinity;
       for (let i = 0; i < sim.count; i++) {
         const d = (sim.cx[i] - hx) ** 2 + (sim.cz[i] - hz) ** 2;
@@ -556,7 +565,7 @@ export class UI {
     }
     else if (lead === 'trail') { this.offer('defence', 'gun')(); const at = this.trailhead(); if (at) rig.goTo(at[0], at[1], 24); }
     else if (lead === 'towers') {
-      const s = this.weakest();
+      const plain = this.host.sim.goal?.id === 'refit' ? this.host.sim.structs.find((o) => o && o.kind in WEAPONS && o.level >= FORM_FROM && !o.form) : null, s = plain ?? this.weakest();
       if (s) { rig.goTo(s.x, s.z, 24); this.select(s.id); } else this.offer('defence', null)();
     } else if (lead === 'hive') this.showHive();
     else if (lead === 'city') this.showCity();
@@ -682,7 +691,7 @@ export class UI {
         zoneHome: [sim.want.home, '#6cbf5f'], zoneShop: [sim.want.shop, '#4d9fd6'], zoneWork: [sim.want.work, '#e3b23c'],
       };
       if (g.tools.length > 1)
-        html += `<div class="cards ${g.tools.length > 4 ? 'many' : ''}">${g.tools.map((c) => {
+        html += `<div class="cards ${g.tools.length > 4 ? 'many' : ''} ${g.tools.length > 6 ? 'rows' : ''}">${g.tools.map((c) => {
           const d = want[c.tool];
           const bar = d ? `<meter-bar title="Demand"><i style="--c:${d[1]};width:${Math.round(Math.max(0, Math.min(1, d[0] / (30 + sim.people * 0.15))) * 100)}%"></i></meter-bar>` : '';
           const wait = sim.locked(c.tool);
@@ -728,6 +737,12 @@ export class UI {
     }
     if (s.kind === 'shop' && s.power > 0) { const t = sim.trade(s); lines.push(`Trade ${Math.round(t * 100)}%${t < 0.7 ? ': too few shoppers can reach it' : t > 1.1 ? ': a busy spot' : ''}.`); }
     if (sim.upkeep(s) >= 1) lines.push(`Costs $${Math.round(sim.upkeep(s))} a day.`);
+    const form = sim.form(s);
+    if (form) lines.unshift(form.text);
+    if (fires && sim.cover[s.z * N + s.x] & 16) lines.push('A watchtower helps it reach further.');
+    if (s.kind === 'watch') { const n = sim.structs.filter((o) => o && o.kind in WEAPONS && sim.cover[o.z * N + o.x] & 16 && Math.hypot(o.x - s.x, o.z - s.z) <= WATCH.radius).length; lines.push(`Helps ${n} ${n === 1 ? 'tower' : 'towers'} reach ${Math.round((WATCH.range - 1) * 100)}% further.`); }
+    if (s.kind === 'battery') lines.push(`${Math.round(s.ammo * 100)}% full. ${s.ammo < 1 ? 'It fills when there is power to spare. ' : ''}Lends towers up to ${BATTERY.power} power when there is too little.`);
+    if (s.kind === 'barracks') { const n = sim.troops.filter((t) => t.home === s.id).length; lines.push(sim.attacking ? `${n} of its ${SQUAD.men} soldiers still stand.` : `Sends out ${SQUAD.men} soldiers in each siege. They train as better towers open.`); }
     if (s.kind === 'depot') lines.push(s.power > 0 ? 'Sends ammo to every tower it can reach by road.' : 'Closed: it has no power.');
     if (isSite(s.kind)) {
       const n = sim.landOf(s), brings = sim.brings(s);
@@ -772,6 +787,8 @@ export class UI {
     if (lack) lines.push(`${lack.replace('That needs', 'The next level needs')}. ${timber > sim.timber ? 'A sawmill' : 'A quarry'} brings in more.`);
     const improve = tower && !wait ? `<button class="btn" data-do="improve" ${sim.money < cost || lack ? 'disabled' : ''}>Improve: ${price(cost, timber, stone)}</button>` : '';
     if (tower && s.level < MAX_TOWER && !wait) lines.push(`Next level: +${Math.round((TOWER_UP.damage / (1 + (s.level - 1) * TOWER_UP.damage)) * 100)}% damage, +${(TOWER_UP.range * (s.kind === 'mortar' ? 2 : 1)).toFixed(1)} reach, a little more power.`);
+    const refits = tower && s.level >= FORM_FROM ? FORMS[s.kind as keyof typeof FORMS].map((f, k) => s.form === k + 1 ? '' : `<button class="btn plain refit" data-do="form:${k + 1}" ${sim.formProblem(s, k + 1) ? 'disabled' : ''}><b>${s.form ? 'Change to' : 'Make it a'} ${f.name.toLowerCase()}, ${money(f.cost)}</b><small>${f.text}</small></button>`).join('') : '';
+    if (tower && s.level < FORM_FROM) lines.push(`At level ${FORM_FROM} it can become a ${FORMS[s.kind as keyof typeof FORMS].map((f) => f.name.toLowerCase()).join(' or a ')}.`);
     const same = tower && !wait ? sim.structs.filter((o) => o && o.kind === s.kind && o.level === s.level).length : 0;
     const can = Math.floor(Math.min(sim.money / cost, timber ? sim.timber / timber : Infinity, stone ? sim.stone / stone : Infinity)), some = Math.min(same, Math.max(1, can));
     const all = same > 1 ? `<button class="btn plain" data-do="all" ${can < 1 ? 'disabled' : ''}>Improve ${same <= can ? 'all ' : ''}${some}: ${price(cost * some, timber * some, stone * some)}</button>` : '';
@@ -781,19 +798,19 @@ export class UI {
     })).join('') : '';
     const next = tower ? '<button class="btn plain" data-do="next">Next tower</button>' : '';
     const fixed = s.kind === 'hall' || s.kind === 'outpost';
-    return `<div class="info" style="padding:2px 4px"><header><h2>${def.name}${isZoned(s.kind) || tower ? `, level ${s.level}` : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? ', stone' : ', timber') : ''}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
-      <p>${lines.join(' ')}</p>${fixed ? '' : `<div class="actions${deals ? ' deals' : ''}">${deals}${improve}${all}${next}<button class="btn plain" data-do="clear">Clear it, get ${money(sim.refund(s))}</button></div>`}</div>`;
+    return `<div class="info" style="padding:2px 4px"><header><h2>${form?.name ?? def.name}${isZoned(s.kind) || tower ? `, level ${s.level}` : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? ', stone' : ', timber') : ''}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
+      <p>${lines.join(' ')}</p>${fixed ? '' : `<div class="actions${deals ? ' deals' : ''}">${deals}${improve}${refits}${all}${next}<button class="btn plain" data-do="clear">Clear it, get ${money(sim.refund(s))}</button></div>`}</div>`;
   }
 
   private sectorCard(s: number): string {
     const { sim } = this.host, d = SECTOR_DEFS[s], o = sim.owners[s];
-    if (s === sim.camp && sim.claimProblem(s)) {
+    if (sim.camps.has(s) && sim.claimProblem(s)) {
       const n = sim.structs.filter((t) => t && isSite(t.kind) && sectorAt(t.x, t.z) === s).length;
       return `<div class="info" style="padding:2px 4px"><header><h2>${d.name}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
         <p>Your mining camp, with ${n || 'no'} ${n === 1 ? 'site' : 'sites'}. ${d.trait}. ${sim.claimProblem(s)}.</p><div class="actions"><button class="btn" data-do="visit">Go there</button></div></div>`;
     }
-    // Before outposts open, one small camp can go next door.
-    if (o === Owner.None && s !== sim.camp && !sim.claims && !sim.won && sectorsTouch(s, HOME_SECTOR)) {
+    // Before outposts open, small camps can go next door.
+    if (o === Owner.None && !sim.camps.has(s) && !sim.claims && !sim.won && (sim.siege < BREAKOUT || sim.campRoom > 0) && sim.nextDoor(s)) {
       const no = sim.campProblem(s), { cost, road } = sim.campPlan(s);
       return `<div class="info" style="padding:2px 4px"><header><h2>${d.name}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
         <p>Unclaimed. ${d.trait}. ${no ? `${no}.` : `A camp here comes with ${road.length} tiles of road, and has room for sites and towers but no homes.${sectorsTouch(s, HIVE_SECTOR) ? ' It is next to the hive.' : ''}`}</p><div class="actions"><button class="btn" data-do="camp" ${no ? 'disabled' : ''}>Set up a mining camp, ${money(cost)}</button></div></div>`;
@@ -810,12 +827,16 @@ export class UI {
     const { world, sim } = this.host, show = world.rig.sectorMix;
     const els = $('#labels').children;
     if (show < 0.05) { for (const e of els) (e as HTMLElement).hidden = true; return; }
-    for (const l of world.sectorLabels()) {
+    const labels = world.sectorLabels(), room = Math.hypot(labels[1].x - labels[0].x, labels[1].y - labels[0].y);
+    // On a small screen a name wraps inside its own sector instead of running into the next one.
+    $('#labels').style.setProperty('--room', `${Math.max(56, room - 4).toFixed(0)}px`);
+    $('#labels').classList.toggle('tight', room < 110);
+    for (const l of labels) {
       const e = els[l.s] as HTMLElement, o = sim.owners[l.s];
       e.hidden = false;
       e.style.opacity = String(show);
       e.style.transform = `translate(${l.x.toFixed(1)}px, ${l.y.toFixed(1)}px) translate(-50%, -50%)`;
-      const sub = o === Owner.City ? `${sim.peopleIn(l.s).toLocaleString('en')} people` : o === Owner.Hive ? (l.s === HIVE_SECTOR ? 'hive' : 'blighted') : l.s === sim.camp ? 'mining camp' : 'unclaimed';
+      const sub = o === Owner.City ? `${sim.peopleIn(l.s).toLocaleString('en')} people` : o === Owner.Hive ? (l.s === HIVE_SECTOR ? 'hive' : 'blighted') : sim.camps.has(l.s) ? 'mining camp' : l.s === LAIR.sector ? 'sleeping lair' : sim.nextDoor(l.s) ? 'unclaimed' : '';
       const html = `${l.name}<small>${sub}</small>`;
       if (e.dataset.h !== html) { e.dataset.h = html; e.innerHTML = html; }
     }
@@ -831,6 +852,7 @@ export class UI {
     m.innerHTML = `<div class="sheet" role="dialog" aria-modal="true" aria-label="Dialog">${html}</div>`;
     m.firstElementChild!.setAttribute('aria-label', m.querySelector('h2')?.textContent ?? 'Dialog');
     m.hidden = false;
+    m.scrollTop = 0;
     m.querySelector<HTMLElement>('.sheet')!.onclick = (e) => {
       const a = (e.target as HTMLElement).closest<HTMLElement>('[data-m]')?.dataset.m;
       if (a === 'close') this.closeModal();
@@ -910,7 +932,7 @@ export class UI {
       const count = new Map<string, number>();
       let x = 0, z = 0;
       for (const [k, a, b] of fallen) { count.set(k, (count.get(k) ?? 0) + 1); x += a; z += b; }
-      const hall = sim.structs.find((s) => s?.kind === 'hall'), dx = x / fallen.length - (hall?.x ?? 72), dz = z / fallen.length - (hall?.z ?? 72);
+      const hall = sim.structs.find((s) => s?.kind === 'hall'), dx = x / fallen.length - (hall?.x ?? N / 2), dz = z / fallen.length - (hall?.z ?? N / 2);
       const side = Math.hypot(dx, dz) < 5 ? 'in the middle of town' : Math.abs(dx) > Math.abs(dz) * 2 ? (dx > 0 ? 'in the east' : 'in the west') : Math.abs(dz) > Math.abs(dx) * 2 ? (dz > 0 ? 'in the south' : 'in the north') : `in the ${dz > 0 ? 'south' : 'north'}-${dx > 0 ? 'east' : 'west'}`;
       const list = [...count].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k, n]) => `${n} ${(names[k as Kind] ?? [KINDS[k as Kind].name.toLowerCase(), KINDS[k as Kind].name.toLowerCase()])[n === 1 ? 0 : 1]}`);
       out.push(`The worst losses were ${side}: ${list.join(', ')}.`);
@@ -930,7 +952,7 @@ export class UI {
     this.open(`<h2>The hive is dead</h2>
       <p class="big">${sim.siege} sieges</p>
       <p>That is how long your city held, over ${Math.floor(sim.time / DAY) + 1} days. All ${HIVE_HEARTS} hearts are broken, the last horde has crumbled, and ${sim.people.toLocaleString('en')} people are here to see the sun come up.</p>
-      <p>You hold ${sim.owners.filter((o) => o === Owner.City).length} of 9 sectors. The rest of the map, the Maw included, is yours to settle.</p>
+      <p>You hold ${sim.owners.filter((o) => o === Owner.City).length} of ${sim.owners.length} sectors. The rest of the map, the Maw included, is yours to settle.</p>
       <div class="actions"><button class="btn" data-m="close">Keep building in peace</button><button class="btn plain" data-m="new">Start a new town</button></div>`, () => { this.closeModal(); this.host.newTown(); });
   }
 
@@ -941,12 +963,21 @@ export class UI {
       ${sim.nextName && !sim.won ? `<p><b>${sim.attacking ? 'Now' : 'Coming next'}: ${sim.nextName}.</b> ${sim.omen?.text ?? 'Bigger than usual.'}</p>` : ''}      <p>${sim.hive.note}</p>
       <p><b>Specially bred for the next horde</b></p>${this.traits(sim.hive) || '<p>Nothing special yet.</p>'}
       <p>Climbers cross walls. Shellbacks shrug off guns. Runners outpace mortars. Grounded ones ignore most of an arc tower. Share the work evenly and it learns nothing.</p>
+      ${this.rare()}
       <p>${sim.attacking ? 'This siege brought' : 'The next siege brings'} about ${(sim.attacking ? sim.progress.sent : sim.nextSize).toLocaleString('en')} creatures. Your city\u2019s waste adds ${extra}% to that.${!sim.attacking && sim.gorged >= 0.05 ? ` It is still full from the last siege, so ${Math.round(sim.gorged * 100)}% stay home.` : ''}</p>
       <div class="actions"><button class="btn" data-m="close">Back to the city</button>
       ${sim.attacking || sim.won ? '' : `<button class="btn plain" data-m="now">Start the siege now${sim.earlyIncome ? `, get ${money(sim.earlyIncome)}` : ''}</button>`}</div>`, () => {
       this.closeModal();
       sim.callSiege();
     });
+  }
+
+  /** The kinds that come whatever the city does, counted if a watchtower can see them. */
+  private rare(): string {
+    const { sim } = this.host, size = sim.attacking ? sim.progress.sent : sim.nextSize;
+    const rows = sim.won ? [] : RARE.map((r, k) => ({ r, n: Math.round(sim.rareShares[k] * size) })).filter((o) => o.n > 0);
+    if (!rows.length) return '';
+    return `<p><b>Also on the way</b></p><p>${rows.map(({ r, n }) => `<b>${sim.scouting ? `About ${n} ${r.name.toLowerCase()}` : r.name}.</b> ${r.text}`).join('</p><p>')}</p>${sim.scouting ? '' : '<p>A working watchtower would tell you how many.</p>'}`;
   }
 
   private showMenu() {
@@ -977,9 +1008,9 @@ export class UI {
   /** What surviving this siege has just made possible. */
   private opened(n: number): string {
     const names = [
-      ...GROUPS.flatMap((g) => g.tools).filter((c) => UNLOCK[c.tool] === n).map((c) => `${c.name.toLowerCase()}s`.replace('rys', 'ries')),
+      ...GROUPS.flatMap((g) => g.tools).filter((c) => UNLOCK[c.tool] === n).map((c) => `${c.name.toLowerCase()}s`.replace('rys', 'ries').replace('kss', 'ks')),
       ...TOWER_WAVE.flatMap((w, level) => (w === n && level > 1 ? [`tower level ${level}${TOWER_MATERIAL[level][1] && !TOWER_MATERIAL[level - 1][1] ? ', which needs stone' : ''}`] : [])),
-      ...(n === CAMP_FROM ? ['a mining camp in a neighbouring sector'] : []),
+      ...(CAMP_AT.includes(n) ? [n === CAMP_FROM ? 'a mining camp in a neighbouring sector' : 'another mining camp'] : []),
       ...TECHS.filter((t) => t.wave === n).map((t) => `research: ${t.name.toLowerCase()}`),
     ];
     const goal = n < BREAKOUT ? `${BREAKOUT - n} more ${BREAKOUT - n === 1 ? 'siege' : 'sieges'} until you can break out of the home zone.` : n === BREAKOUT ? 'The home zone held for 25 sieges, and the land around it is open to you. Settle a neighbouring sector, and work your way to the Maw.' : '';

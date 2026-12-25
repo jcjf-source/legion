@@ -45,6 +45,7 @@ export class Bot {
     // Saving for the march comes before mending everything.
     if (this.opts.defend) this.dig();
     if (!this.opts.weak && !this.opts.idle && !process.env.NOSERVE) this.serve();
+    if (!this.opts.weak && !this.opts.idle && this.opts.defend && !process.env.NODEF) this.equip();
     if (g.rebuildCost && this.opts.defend && (!this.saving || g.rebuildCost < g.money * 0.4)) g.rebuild();
     this.plug();
     this.relink();
@@ -132,7 +133,7 @@ export class Bot {
   fight() {
     const g = this.g;
     if (g.focusWait > 0 || !g.count) return;
-    const worth = (i: number) => g.crowd[(g.cz[i] | 0) * N + (g.cx[i] | 0)] + (g.breed[i] === Breed.Breaker ? 100 : 0);
+    const worth = (i: number) => g.crowd[(g.cz[i] | 0) * N + (g.cx[i] | 0)] + (g.breed[i] === Breed.Breaker || g.breed[i] === Breed.Carrier ? 100 : g.breed[i] === Breed.Mender ? 60 : 0);
     const best = [...Array(g.count).keys()].filter((i) => Math.hypot(g.cx[i] - hx, g.cz[i] - hz) < 40).sort((a, b) => worth(b) - worth(a));
     for (const i of best.slice(0, 5)) if (g.focusAt(g.cx[i], g.cz[i]) === null) return;
   }
@@ -219,6 +220,25 @@ export class Bot {
     if (!g.locked('school') && !have('school') && g.siege > 6) this.place('school', hx - 4, hz + 5, 14);
   }
 
+  /** Refits towers a few at a time, and adds a barracks, a battery and watchtowers where most towers stand. */
+  private equip() {
+    const g = this.g, have = (k: string) => g.structs.filter((s) => s?.kind === k).length;
+    if (this.saving) return;
+    const armed = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 }).map((s) => s!);
+    for (const s of armed) if (g.money > 6000 && s.level >= Math.min(4, 2 + TOWER_WAVE.filter((w) => w <= g.siege).length / 3) && !s.form && (s.id * 7) % 3) g.refit(s, (s.id * 7) % 3);
+    if (g.money < 4000 || g.supply < g.demandPower + 6) return;
+    if (!g.locked('barracks') && have('barracks') < (g.siege < 20 ? 1 : 2)) {
+      const r = g.routes()[0], i = r[Math.max(0, r.length - 4)];
+      this.place('barracks', i % N, Math.floor(i / N), 10);
+    }
+    if (!g.locked('battery') && !have('battery')) this.place('battery', hx - 7, hz + 4, 14);
+    if (!g.locked('watch') && have('watch') < (g.siege < 15 ? 1 : 4)) {
+      let best = 3, at = armed[0];
+      for (const s of armed) { const n = armed.filter((o) => !(g.cover[o.z * N + o.x] & 16) && Math.hypot(o.x - s.x, o.z - s.z) < 6).length; if (n > best) { best = n; at = s; } }
+      if (best > 3) this.place('watch', at.x, at.z, 4);
+    }
+  }
+
   private camped = 9;
   /** Sites for timber and stone, a few more as the campaign goes on. */
   private dig() {
@@ -237,10 +257,10 @@ export class Bot {
     }
     if (!few && !process.env.NOORE && g.siege >= 8 && g.money > 3500 && g.supply > g.demandPower + 8 && g.haul.ore > 1.5 && have('foundry') < (g.siege < 14 ? 1 : 2)) this.place('foundry', hx + 8, hz + 8, 14);
     // CAMP=<sector> sets up a mining camp there once it can be paid for, with a mine or a farm and two guns.
-    const camp = Number(process.env.CAMP ?? 1);
-    if (!few && camp && g.camp < 0 && g.siege < 25 && g.money > 5000 && !g.settle(camp)) this.camped = 0;
-    if (g.camp >= 0 && g.money > 3000 && !g.attacking && this.camped < 5) {
-      const kind = (['gun', 'mine', 'farm', 'gun', 'arc'] as const)[this.camped], [cx, cz] = sectorCentre(g.camp);
+    const camp = Number(process.env.CAMP ?? HIVE_SECTOR - 1);
+    if (!few && camp && !g.camps.size && g.siege < 25 && g.money > 5000 && !g.settle(camp)) this.camped = 0;
+    if (g.camps.size && g.money > 3000 && !g.attacking && this.camped < 5) {
+      const kind = (['gun', 'mine', 'farm', 'gun', 'arc'] as const)[this.camped], [cx, cz] = sectorCentre([...g.camps][0]);
       let top = 0, at = [0, 0];
       for (let z = cz - 20; z <= cz + 20; z++) for (let x = cx - 20; x <= cx + 20; x++) {
         const n = kind === 'mine' || kind === 'farm' ? g.siteAt(kind, x, z) - (g.roadNear(x, z, 2) >= 0 ? 0 : 0.2) : 1 - Math.hypot(x - cx - 3, z - cz) / 40;
@@ -343,7 +363,7 @@ export function play(
       const kept = (k: string) => g.structs.filter((s) => s?.kind === k).map((s) => s!), shops = kept('shop'), towers = [...kept('gun'), ...kept('arc'), ...kept('mortar')];
       const mean = (n: number[]) => (n.reduce((a, b) => a + b, 0) / Math.max(1, n.length)).toFixed(2);
       log?.(
-        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff} services ${['park', 'fire', 'clinic', 'school', 'market'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} camp ${g.camp} sites ${['farm', 'mine', 'foundry'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} forge ${g.forge.toFixed(1)} homes ${[1, 2, 3, 4].map((l) => g.structs.filter((s) => s?.kind === 'home' && s.level === l).length).join('/')}` +
+        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff} services ${['park', 'fire', 'clinic', 'school', 'market'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} def ${['watch', 'battery', 'barracks'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} refits ${g.structs.filter((s) => s?.form).length} camp ${[...g.camps].join()} sites ${['farm', 'mine', 'foundry'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} forge ${g.forge.toFixed(1)} homes ${[1, 2, 3, 4].map((l) => g.structs.filter((s) => s?.kind === 'home' && s.level === l).length).join('/')}` +
           ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)} timber ${Math.floor(g.timber)}+${g.haul.timber.toFixed(1)} stone ${Math.floor(g.stone)}+${g.haul.stone.toFixed(1)} of ${g.room} towers ${towers.length}x${mean(towers.map((s) => s.level))} top ${[...kept('home'), ...shops, ...kept('work')].filter((s) => s.level === 4).length} trade ${mean(shops.map((s) => g.trade(s)))}${g.siege > 30 && !g.hive.open ? ` | ${g.marchProblem() || 'ready to march'}, techs ${[...g.techs].join(' ')}, own ${[...g.owners].join('')}` : ''}`,
       );
       walls = 0;

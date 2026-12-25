@@ -30,9 +30,13 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
 - **Timber and stone** make walls and better towers. Sawmills work the woods around them and quarries the rock, and the map lights up the ground a new one would work. What they bring in travels by road to the city hall or a warehouse, and is sold when the stores are full. Towers and sites are rebuilt for half of what they cost, and stores over half full pay for up to half of that. Roads, zones and new towers only ever need money.
 - **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Arcs breed grounded creatures that ignore most of the current. Spread the work and it learns nothing. Huge breakers join from the seventh siege.
+- **Four more kinds join later**, whatever you do. Winged ones (siege 11) fly over walls, and mortars cannot touch them. Spitters (14) stop short and spit acid at towers. Carriers (17) burst into six more creatures. Menders (20) heal the ones around them.
+- **Watchtowers, batteries and barracks** back the towers up. A watchtower lets towers nearby see further and counts the next horde. A battery stores spare power and keeps towers firing in a blackout. A barracks sends soldiers to plug a breach.
+- **Refit a tower at level 3** in one of two ways: flak gun or long gun, storm coil or stun coil, fire mortar or great mortar.
 - **Goals** under the siege bar lead you from the first power plant to killing the hive, and each pays a reward. They live in `src/sim/goals.ts`, one entry each.
 - **Tap the horde during a siege** to mark a spot. Towers in reach fire much faster at it for six seconds.
 - **Some sieges are special**, such as a stampede or an attack from two sides. The siege bar warns you one siege ahead.
+- **The map has 25 sectors**, with your town in the middle. The outer ring is richer: its sites earn twice as much and its wind is stronger. In one corner sleeps a lair, which joins the war from siege 34 unless you settle it first.
 - **You start with one sector** and hold it for 25 sieges. New towers, research and tower levels open as sieges pass. After that you can claim a neighbouring sector every few sieges.
 - **Killing the hive ends the game.** Reach a sector next to the Maw, research the expedition and march. Then build towers close enough to break the hive's five hearts, while it fights back harder with each one lost.
 - **The flag button** holds research, city policies and the march on the Maw.
@@ -43,7 +47,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **Ore and farms.** Every sector has rust-red ore seams and dark, fertile ground, with the richest patches further from the hall. The ore and farm sectors have three of their kind.
   - A farm earns steady money and raises the appeal of homes near it.
   - A mine digs ore. A foundry uses 4 a day to make guns and mortars hit 25% harder, and two foundries count. Nothing has to be paid for in ore, and the hive ignores farms.
-- **A mining camp** can go in one neighbouring sector from siege 8, long before outposts open at siege 25. It comes with a road home, and has room for sites, towers, walls and wind turbines, but no homes. Mines do 50% better in ore sectors, and farms in fertile ones. A camp keeps the blight out of its sector, and founding an outpost there later costs less.
+- **Mining camps** can go in neighbouring sectors, long before outposts open at siege 25: one from siege 8, a second from 14 and a third from 20. Each comes with a road home, and has room for sites, towers, walls and wind turbines, but no homes. Mines do 50% better in ore sectors, and farms in fertile ones. A camp keeps the blight out of its sector, and founding an outpost there later costs less.
 - **City services** open as the town grows, from 250 people. A park, fire station or clinic raises the appeal of the homes it reaches, and homes with more appeal pay more. Shops raise it too, and pollution lowers it.
   - Parks also soak up waste, fire stations mend buildings during a siege, and homes lost near a clinic fill up again afterwards.
   - A school makes research 15% cheaper, and a market buys and sells timber and stone.

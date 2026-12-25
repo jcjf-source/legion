@@ -1,8 +1,8 @@
-import { CAMP_FROM, SERVICES, BREAKOUT, HIVE_HEARTS, HOME_SECTOR, MARCH_COST, Owner, TECHS } from './config';
+import { LAIR, CAMP_FROM, SERVICES, BREAKOUT, HIVE_HEARTS, HOME_SECTOR, MARCH_COST, Owner, TECHS } from './config';
 import type { Sim, Struct, Tool } from './sim';
 
 /** Things a player has done that leave no other trace in the town. */
-export type Feat = 'focus' | 'clean';
+export type Feat = 'focus' | 'clean' | 'lair';
 
 /** Where tapping a goal leads: a tool in hand, the start of the pink trail, a dialog, or the map of sectors. */
 export type Lead = { tool: Tool } | 'trail' | 'towers' | 'hive' | 'city' | 'map';
@@ -24,6 +24,7 @@ export interface Goal {
 }
 
 const flag = (yes: boolean) => ({ n: yes ? 1 : 0, of: 1 });
+const doneBy = (sim: Sim, kind: string) => count(sim, 1, (s) => s.kind === kind);
 const count = (sim: Sim, of: number, want: (s: Struct) => boolean) => ({ n: sim.structs.filter((s) => s !== null && want(s)).length, of });
 const isTower = (s: Struct) => s.kind === 'gun' || s.kind === 'arc' || s.kind === 'mortar';
 
@@ -70,12 +71,18 @@ export const GOALS: Goal[] = [
     progress: (g) => count(g, 10, (s) => (s.kind === 'wall' || s.kind === 'gate') && s.level > 1) },
   { id: 'warehouse', name: 'Store more', text: 'Build a warehouse, so there is room for what you need next.', reward: 500, lead: { tool: 'warehouse' }, from: 7, until: 22,
     progress: (g) => count(g, 1, (s) => s.kind === 'warehouse') },
-  { id: 'camp', name: 'Set up a mining camp', text: 'Tap a neighbouring sector on the map. One camp can go in early.', reward: 800, lead: 'map', from: CAMP_FROM, until: BREAKOUT,
-    progress: (g) => flag(g.camp >= 0 || g.owners.some((o, s) => o === Owner.City && s !== HOME_SECTOR)) },
+  { id: 'camp', name: 'Set up a mining camp', text: 'Tap a neighbouring sector on the map. Small camps can go in early.', reward: 800, lead: 'map', from: CAMP_FROM, until: BREAKOUT,
+    progress: (g) => flag(g.camps.size > 0 || g.owners.some((o, s) => o === Owner.City && s !== HOME_SECTOR)) },
   { id: 'mine', name: 'Strike ore', text: 'Build a mine on a rust-red seam. A foundry can use it.', reward: 600, lead: { tool: 'mine' }, from: 8, until: 24,
     progress: (g) => count(g, 1, (s) => s.kind === 'mine') },
   { id: 'foundry', name: 'Cast better shells', text: 'A foundry uses ore to make guns and mortars hit harder.', reward: 800, lead: { tool: 'foundry' }, from: 8, until: 28,
     progress: (g) => count(g, 1, (s) => s.kind === 'foundry') },
+  { id: 'refit', name: 'Refit a tower', text: 'Tap a level 3 tower and choose what it becomes.', reward: 600, lead: 'towers', from: 7, until: 24,
+    progress: (g) => count(g, 1, (s) => s.form > 0) },
+  { id: 'watch', name: 'Keep a lookout', text: 'A watchtower lets the towers around it reach further.', reward: 500, lead: { tool: 'watch' }, from: 9, until: 24,
+    progress: (g) => doneBy(g, 'watch') },
+  { id: 'barracks', name: 'Raise a militia', text: 'A barracks sends out soldiers in every siege. Put it where the horde gets in.', reward: 800, lead: { tool: 'barracks' }, from: 12, until: 30,
+    progress: (g) => doneBy(g, 'barracks') },
   { id: 'city', name: 'Become a city', text: 'Grow to 900 people. It opens more research.', reward: 600, lead: { tool: 'zoneHome' }, from: 1, until: 20,
     progress: (g) => ({ n: g.people, of: 900 }) },
   { id: 'clinic', name: 'Look after people', text: 'Homes lost near a clinic fill up again after a siege.', reward: 500, lead: { tool: 'clinic' }, from: 5, until: 20, people: SERVICES.clinic.people,
@@ -92,6 +99,8 @@ export const GOALS: Goal[] = [
     progress: (g) => ({ n: g.siege, of: BREAKOUT }) },
   { id: 'outpost', name: 'Settle a new sector', text: 'Tap a neighbouring sector on the map.', reward: 2000, lead: 'map', from: BREAKOUT,
     progress: (g) => flag(g.owners.some((o, s) => o === Owner.City && s !== HOME_SECTOR)) },
+  { id: 'lair', name: 'Burn out the old lair', text: `The Hollow lies in the far corner. Settle it for $${LAIR.pay.toLocaleString('en')}, ideally before siege ${LAIR.wakes}.`, reward: 0, lead: 'map', from: BREAKOUT + 4, until: 50,
+    progress: (g) => flag(g.feats.has('lair')) },
   { id: 'march', name: 'March on the Maw', text: `Needs the expedition force, and $${MARCH_COST.toLocaleString('en')}.`, reward: 0, lead: 'city', from: BREAKOUT,
     progress: (g) => flag(g.hive.open) },
   { id: 'hearts', name: 'Kill the hive', text: 'Bring towers up to the nest and break every heart.', reward: 0, lead: 'map', from: TECHS.find((t) => t.id === 'expedition')!.wave,

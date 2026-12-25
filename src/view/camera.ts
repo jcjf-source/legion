@@ -77,8 +77,9 @@ export class Rig {
     const from = still ? back.from : [this.gx, this.gz, this.gy];
     this.goTo(this.gx, this.gz, l === 'street' ? 20 : l === 'district' ? 56 : this.maxSpan);
     if (l !== 'sector') return;
-    // Square the map up to the screen, clear of the side buttons.
-    const shift = ((1 - this.clearWidth) / 2) * (this.maxSpan / this.perSpan) * 2 * Math.tan((this.cam.fov * Math.PI) / 360) * this.cam.aspect;
+    // Square the map up to the screen, clear of the side buttons, and of the panels on the left when a phone lies on its side.
+    const middle = this.h <= 520 && this.w > this.h ? (Math.min(440, this.w * 0.56) + this.w - 108) / 2 / this.w : this.clearWidth / 2;
+    const shift = (0.5 - middle) * (this.maxSpan / this.perSpan) * 2 * Math.tan((this.cam.fov * Math.PI) / 360) * this.cam.aspect;
     const yaw = Math.round(this.gy / (Math.PI / 2)) * (Math.PI / 2);
     this.goTo(N / 2 + Math.cos(yaw) * shift, N / 2 - Math.sin(yaw) * shift, this.maxSpan, yaw);
     this.back = { from, to: [this.gx, this.gz, this.gy, this.gs] };

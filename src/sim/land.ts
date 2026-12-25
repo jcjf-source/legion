@@ -77,7 +77,7 @@ export function enrich(terrain: Uint8Array, seed: number, taken: (i: number) => 
  * and a rich one further out, the ore towards the hive. Every other sector has one of each, and three of its speciality.
  * Returns the tiles, which are kept in the save.
  */
-export function seams(terrain: Uint8Array, seed: number, taken: (i: number) => boolean): [number, number][] {
+export function seams(terrain: Uint8Array, seed: number, taken: (i: number) => boolean, only: (sector: number) => boolean = () => true): [number, number][] {
   const out: [number, number][] = [], used = new Set<number>(), middles: [number, number][] = [];
   const open = (x: number, z: number) => inside(x, z) && terrain[idx(x, z)] === T.Grass && !taken(idx(x, z)) && !used.has(idx(x, z));
   let salt = 0;
@@ -85,6 +85,7 @@ export function seams(terrain: Uint8Array, seed: number, taken: (i: number) => b
     const [cx, cz] = sectorCentre(sector), wide = Math.ceil(size);
     let at: [number, number] | null = null, top = 0;
     salt++;
+    if (!only(sector)) return;
     for (let k = 0; k < 300; k++) {
       const a = hash01(seed * 17 + salt * 1009 + k) * Math.PI * 2, d = near + hash01(seed * 5 + salt * 211 + k * 3) * (far - near);
       const x = Math.round(cx + Math.cos(a) * d), z = Math.round(cz + Math.sin(a) * d);

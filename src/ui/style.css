@@ -79,6 +79,7 @@ body.goal { --goal: 51px; }
 /* With six or more tools, each card is as wide as its name needs. */
 .cards.many { grid-auto-columns: auto; gap: 5px; }
 .cards.many button { font-size: 14px; padding: 8px 3px; }
+@media (max-width: 560px) { .cards.rows { grid-auto-flow: row; grid-template-columns: repeat(4, 1fr); } .cards.rows button { padding: 5px 3px; } }
 .cards button small { font-size: 14px; color: var(--dim); }
 .cards .on { background: var(--city); color: #fff; }
 .cards .on small { color: #d8f3ef; }
@@ -98,6 +99,8 @@ body.goal { --goal: 51px; }
 .info p, .sheet p { margin: 0; }
 .actions.deals { display: grid; grid-template-columns: 1fr 1fr; }
 .actions.deals .btn { padding: 6px 8px; }
+.btn.refit { flex: 1 1 45%; text-align: left; display: block; padding: 7px 10px; line-height: 1.25; }
+.btn.refit small { display: block; font-weight: 400; opacity: 0.8; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Long reports scroll under their buttons, so the choice is always in view. */
@@ -137,6 +140,8 @@ body.goal { --goal: 51px; }
 
 #labels div { position: fixed; left: 0; top: 0; text-align: center; pointer-events: none; font-weight: 700; font-size: 16px; line-height: 1.1; color: #fff; text-shadow: 0 1px 3px #1d2a2ccc, 0 0 8px #1d2a2c99; }
 #labels small { display: block; font-size: 14px; font-weight: 600; }
+#labels.tight div { width: var(--room); font-size: 12px; line-height: 1; }
+#labels.tight small { font-size: 11px; }
 
 @media (max-height: 520px) {
   #side { top: 8px; grid-auto-flow: column; }
@@ -148,7 +153,10 @@ body.goal { --goal: 51px; }
   #messages { top: calc(116px + var(--goal, 0px)); }
   /* Lying on its side, the screen has room for the town only if the trays keep to the left. */
   #bottom { right: auto; width: min(440px, 56vw); justify-items: start; }
-  #tray { padding: 6px; gap: 4px; }
+  #tray { padding: 6px; gap: 4px; max-height: calc(100vh - 128px); max-height: calc(100dvh - 128px); overflow-y: auto; overscroll-behavior: contain; }
+  #tray .info header { position: sticky; top: -6px; background: var(--paper); z-index: 1; }
+  .cards.rows { grid-auto-flow: row; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .cards.rows button { min-height: 44px; }
   .actions.deals { grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
   .actions.deals .btn { padding: 4px 2px; font-size: 14px; white-space: nowrap; }
   .cards button { min-height: 0; padding: 4px 2px; }

@@ -533,6 +533,40 @@ export function makeModels(): Models {
   for (let k = 0; k < 5; k++) sheds.box(0.3 + (k % 3) * 0.22, 0.06 + (k > 2 ? 0.14 : 0), 0.7, 0.19, 0.135, 0.22, k % 2 ? 0xcfc8b8 : 0xbab3a3);
   m.warehouse = sheds.build();
 
+  const legs = (s: Shape, r: number, h: number) => {
+    for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + Math.PI / 4; s.prism(Math.sin(a) * r, 0, Math.cos(a) * r, 0.1, 0.07, h, 5, 0x5f6b70); }
+    return s;
+  };
+  // A lookout on tall timber legs, a rack of cells with charge lights, and a long hut with a yard and a flag
+  m.watch = legs(new Shape().prism(0, 0, 0, 0.46, 0.42, 0.1, 6, C.stoneDark, C.stone), 0.3, 1.9).box(0, 0.8, 0, 0.5, 0.04, 0.5, 0x7d5a34).box(0, 1.9, 0, 0.78, 0.06, 0.78, 0x7d5a34)
+    .box(0, 1.96, 0.36, 0.78, 0.2, 0.04, 0x9a7448).box(0, 1.96, -0.36, 0.78, 0.2, 0.04, 0x9a7448).box(0.36, 1.96, 0, 0.04, 0.2, 0.7, 0x9a7448).box(-0.36, 1.96, 0, 0.04, 0.2, 0.7, 0x9a7448)
+    .prism(0, 1.96, 0, 0.05, 0.05, 0.62, 6, C.steelDark).prism(0, 2.5, 0, 0.62, 0, 0.36, 4, C.teal).box(0, 2.18, 0.2, 0.2, 0.16, 0.24, C.steelDark).box(0, 2.19, 0.325, 0.16, 0.13, 0.02, 0xdff2ff, 0xdff2ff, -4).build();
+  const cells = new Shape().box(0, 0, 0, 1.94, 0.06, 1.94, C.stoneDark).box(0, 0.06, -0.78, 1.7, 0.5, 0.26, C.steelDark, C.steel);
+  for (let k = 0; k < 6; k++) {
+    const x = -0.56 + (k % 3) * 0.56, z = -0.26 + (k > 2 ? 0.72 : 0);
+    cells.prism(x, 0.06, z, 0.24, 0.24, 0.72, 10, 0x3d5a63, C.steelDark).prism(x, 0.3, z, 0.25, 0.25, 0.05, 10, C.mustard).prism(x, 0.78, z, 0.1, 0.1, 0.07, 8, 0xc97a35)
+      .box(x, 0.46, z + 0.235, 0.12, 0.2, 0.03, C.spark, C.spark, -2.4);
+  }
+  m.battery = cells.box(-0.28, 0.83, -0.26, 0.5, 0.03, 0.05, 0xc97a35).box(0.28, 0.83, -0.26, 0.5, 0.03, 0.05, 0xc97a35).box(-0.28, 0.83, 0.46, 0.5, 0.03, 0.05, 0xc97a35).box(0.28, 0.83, 0.46, 0.5, 0.03, 0.05, 0xc97a35).build();
+  m.barracks = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, 0xa08c68).box(0, 0.05, -0.45, 1.74, 0.56, 0.8, 0x6f7f56, 0x5c6a48).roof(0, 0.61, -0.45, 1.84, 0.34, 0.94, 0x4a5a3c, 0x6f7f56)
+    .windows(0, 0.16, -0.45, 1.74, 0.8, 6, 1, 0.3, 0.13).box(0, 0.05, -0.03, 0.3, 0.4, 0.05, 0x4a3427)
+    .prism(0.76, 0.05, 0.62, 0.03, 0.02, 1.5, 6, C.steel).box(0.55, 1.28, 0.62, 0.4, 0.24, 0.02, 0xc8452f)
+    .box(-0.62, 0.05, 0.42, 0.44, 0.22, 0.3, 0x7a5434).box(-0.6, 0.27, 0.42, 0.3, 0.14, 0.22, 0x8f6540).box(-0.55, 0.05, 0.82, 0.7, 0.18, 0.14, 0xa5936a).box(0.1, 0.05, 0.82, 0.4, 0.18, 0.14, 0x94835c).build();
+  // One of the militia: boots, coat, face, helmet and rifle
+  m.trooper = new Shape().box(-0.05, 0, 0, 0.06, 0.16, 0.08, 0x2f3b44).box(0.05, 0, 0, 0.06, 0.16, 0.08, 0x2f3b44).prism(0, 0.15, 0, 0.1, 0.075, 0.2, 6, 0xffffff).box(0, 0.24, -0.085, 0.13, 0.12, 0.06, 0x7a5434)
+    .prism(0, 0.35, 0, 0.05, 0.05, 0.07, 6, 0xd9a986).prism(0, 0.4, 0, 0.085, 0.04, 0.06, 8, 0xe0ab3c).box(0.07, 0.25, 0.12, 0.028, 0.035, 0.36, C.coal).build();
+  // What a refit adds: heads for guns and mortars, and crowns for coils
+  const flak = new Shape().box(0, 1.28, -0.06, 0.44, 0.24, 0.42, 0xa8482f, 0x7c3522).box(0, 1.52, -0.14, 0.22, 0.08, 0.22, 0x7c3522);
+  for (const x of [-0.15, -0.05, 0.05, 0.15]) flak.box(x, x * x > 0.01 ? 1.36 : 1.44, 0.36, 0.045, 0.045, 0.5, C.coal).box(x, x * x > 0.01 ? 1.35 : 1.43, 0.58, 0.065, 0.065, 0.08, C.steel);
+  m.flakhead = flak.build();
+  m.longhead = new Shape().box(0, 1.28, -0.1, 0.32, 0.22, 0.5, 0x39434c, 0x2b343b).box(0, 1.36, 0.6, 0.075, 0.075, 1.0, C.coal).box(0, 1.35, 1.1, 0.12, 0.1, 0.14, C.steel).box(0, 1.35, 0.3, 0.13, 0.11, 0.3, C.steelDark)
+    .box(0, 1.52, 0.02, 0.07, 0.07, 0.34, C.coal).box(0, 1.525, 0.2, 0.06, 0.06, 0.02, 0xff5a3c, 0xff5a3c, -4).build();
+  const crown = (c: number) => { const s = new Shape(); for (let k = 0; k < 4; k++) { const a = k * 1.571; s.prism(Math.sin(a) * 0.3, 1.5, Math.cos(a) * 0.3, 0.035, 0.02, 0.36, 5, C.steel).prism(Math.sin(a) * 0.3, 1.84, Math.cos(a) * 0.3, 0.07, 0.03, 0.08, 6, c, c, -2.4); } return s.prism(0, 1.46, 0, 0.36, 0.36, 0.05, 10, 0x2f383c).build(); };
+  m.stormcrown = crown(0x9a8cff);
+  m.stuncrown = crown(0x7dffcf);
+  m.firehead = mortarBarrel(0xb3402a, 1.05);
+  m.greathead = mortarBarrel(0x2b343b, 1.45);
+
   m.band = new Shape().prism(0, 0.3, 0, 0.45, 0.43, 0.12, 8, C.mustard).build();
   m.turbine = new Shape().prism(0, 0, 0, 0.22, 0.2, 0.08, 8, C.stone).prism(0, 0.08, 0, 0.07, 0.04, 2.1, 6, C.white)
     .box(0, 2.12, 0.02, 0.12, 0.13, 0.3, C.white).build();
@@ -585,10 +619,6 @@ export function makeModels(): Models {
     .box(-0.42, 0.8, 0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2).box(0.42, 0.8, 0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2)
     .box(-0.42, 0.8, -0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2).box(0.42, 0.8, -0.38, 0.06, 0.1, 0.05, 0xff9a3a, 0xff9a3a, -2).build();
 
-  const legs = (s: Shape, r: number, h: number) => {
-    for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + Math.PI / 4; s.prism(Math.sin(a) * r, 0, Math.cos(a) * r, 0.1, 0.07, h, 5, 0x5f6b70); }
-    return s;
-  };
   m.gun = legs(new Shape().prism(0, 0, 0, 0.5, 0.46, 0.14, 8, 0x6f6a62, 0x8b8579).prism(0, 0.14, 0, 0.33, 0.27, 0.95, 8, 0xa39c8d), 0.36, 0.95)
     .prism(0, 0.5, 0, 0.32, 0.32, 0.05, 8, C.steelDark).prism(0, 1.05, 0, 0.36, 0.48, 0.1, 8, C.steelDark).prism(0, 1.15, 0, 0.48, 0.48, 0.1, 8, 0x59656a, C.steel)
     .prism(0, 1.25, 0, 0.2, 0.2, 0.04, 8, C.coal).build();
@@ -658,8 +688,8 @@ function log(s: Shape, x: number, y: number, z: number, r: number, long: number,
   for (let k = 0; k < 8; k++) s.quad(at(k + 1, 1), at(k, 1), at(k, -1), at(k + 1, -1), bark).tri([x, y, z + long / 2], at(k + 1, 1), at(k, 1), 0xd9b07a).tri([x, y, z - long / 2], at(k, -1), at(k + 1, -1), 0xd9b07a);
 }
 
-function mortarBarrel(): THREE.BufferGeometry {
-  const s = new Shape().prism(0, 0, 0, 0.17, 0.14, 0.75, 8, COLORS.steelDark, COLORS.coal);
+function mortarBarrel(paint = COLORS.steelDark, big = 1): THREE.BufferGeometry {
+  const s = new Shape().prism(0, 0, 0, 0.17 * big, 0.14 * big, 0.75 * big, 8, paint, COLORS.coal).prism(0, 0.6 * big, 0, 0.16 * big, 0.16 * big, 0.06, 8, COLORS.steel);
   const g = s.build();
   g.rotateX(0.6);
   g.translate(0, 0.28, -0.12);
@@ -669,5 +699,6 @@ function mortarBarrel(): THREE.BufferGeometry {
 export const SINGLE_MODELS: Partial<Record<Kind, string[]>> = {
   hall: ['hall'], camp: ['camp'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], depot: ['depot'], gate: ['gate'],
   mine: ['mine'], farm: ['farm'], foundry: ['foundry'], sawmill: ['sawmill'], quarry: ['quarry'], warehouse: ['warehouse'], park: ['park'], fire: ['fire'], clinic: ['clinic'], school: ['school'], market: ['market'],
+  watch: ['watch'], battery: ['battery'], barracks: ['barracks'],
   gun: ['gun'], arc: ['arc'], mortar: ['mortar'],
 };

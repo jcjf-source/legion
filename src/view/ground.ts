@@ -14,8 +14,8 @@ export type Overlay = 'none' | 'power' | 'traffic' | 'waste' | 'appeal' | 'soil'
 /** The land itself, plus a see-through sheet draped over it for sector colours, overlays and the horde's mass. */
 export class Ground {
   group = new THREE.Group();
-  private land: THREE.Mesh;
-  private drape: THREE.Mesh;
+  private land: THREE.BufferGeometry;
+  private drape = new THREE.Group();
   /** Forest, sand, blight and built-up share per tile: the ground shader paints from this. */
   private splat = tex(N, THREE.RGBAFormat, THREE.LinearFilter);
   /** Where grass may stand. */
@@ -34,8 +34,8 @@ export class Ground {
 
   constructor(private sim: Sim) {
     env.uSplat.value = this.splat;
-    const geo = this.makeLand();
-    this.land = new THREE.Mesh(geo, dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
+    this.land = this.makeLand();
+    const land = dress(new THREE.MeshStandardMaterial({ vertexColors: true }), {
       key: 'land',
       uniforms: { uShore: { value: this.wet } },
       fragHead: `uniform sampler2D uShore; uniform float uAfar; ${BANK}`,
@@ -120,14 +120,9 @@ export class Ground {
         rough = mix(rough, 0.06, smoothstep(0.45, 0.8, mirror));
         bent = mix(bent, face, smoothstep(0.0, 0.3, mirror));
         diffuseColor.rgb = c;`,
-    }));
-    this.land.receiveShadow = true;
-    this.land.castShadow = true;
-    // Solid things in front go first, so the land is never shaded where they hide it.
-    this.land.renderOrder = 2;
-    this.group.add(this.land);
+    });
 
-    this.drape = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+    const drape = new THREE.ShaderMaterial({
       uniforms: this.uniforms, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
       vertexShader: /* glsl */ `
         varying vec2 vP;
@@ -164,8 +159,17 @@ export class Ground {
           gl_FragColor = vec4(c.rgb, c.a);
           #include <colorspace_fragment>
         }`,
-    }));
-    this.drape.renderOrder = 1;
+    });
+    // One piece for each sector, so land that is off the screen costs nothing.
+    for (let s = 0; s < SECTORS * SECTORS; s++) {
+      const piece = this.piece(s), ground = new THREE.Mesh(piece, land), cover = new THREE.Mesh(piece, drape);
+      ground.receiveShadow = ground.castShadow = true;
+      // Solid things in front go first, so the land is never shaded where they hide it.
+      ground.renderOrder = 2;
+      cover.renderOrder = 1;
+      this.group.add(ground);
+      this.drape.add(cover);
+    }
     this.group.add(this.drape);
 
     const water = new THREE.Mesh(
@@ -311,6 +315,25 @@ export class Ground {
     return geo;
   }
 
+  /** The land of one sector. All pieces share the same corners and only list different ones. */
+  private piece(s: number): THREE.BufferGeometry {
+    const geo = new THREE.BufferGeometry(), list = new Uint32Array(SECTOR * SECTOR * 6), pos = this.land.getAttribute('position').array;
+    for (const name of ['position', 'normal', 'color']) geo.setAttribute(name, this.land.getAttribute(name));
+    const x0 = (s % SECTORS) * SECTOR, z0 = Math.floor(s / SECTORS) * SECTOR, box = new THREE.Box3(), v = new THREE.Vector3();
+    let n = 0;
+    for (let z = z0; z < z0 + SECTOR; z++)
+      for (let x = x0; x < x0 + SECTOR; x++)
+        for (let k = 0; k < 6; k++) {
+          const at = (z * N + x) * 6 + k;
+          list[n++] = at;
+          box.expandByPoint(v.fromArray(pos, at * 3));
+        }
+    geo.setIndex(new THREE.BufferAttribute(list, 1));
+    geo.boundingBox = box;
+    geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+    return geo;
+  }
+
   /** Slides the corners along a shoreline so banks curve instead of stepping from tile to tile. For looks only. */
   private smoothShore(W: number): Float32Array {
     const t = this.sim.terrain, out = new Float32Array(W * W * 2);
@@ -378,14 +401,14 @@ export class Ground {
     if (sim.fields !== this.ploughed) { this.ploughed = sim.fields; this.paintSoil(); changed = true; }
     if (changed) this.map.needsUpdate = this.splat.needsUpdate = this.free.needsUpdate = true;
 
-    const owners = `${sim.owners.join()} ${sim.camp}`;
+    const owners = `${sim.owners.join()} ${[...sim.camps].join()}`;
     if (owners === this.ownerKey) return;
     this.ownerKey = owners;
     const op = this.owner.image.data as Uint8Array;
     sim.owners.forEach((o, i) => {
       if (o === Owner.City) put(op, i, 0x4fc7a8, 0.2);
       else if (o === Owner.Hive) put(op, i, 0xb02462, 0.42);
-      else if (i === sim.camp) put(op, i, 0xe0a63a, 0.16);
+      else if (sim.camps.has(i)) put(op, i, 0xe0a63a, 0.16);
       else put(op, i, 0x1c2a3a, 0.4); // Nobody's land sits back, so your own stands out.
     });
     this.owner.needsUpdate = true;
@@ -393,9 +416,9 @@ export class Ground {
 
   /** Passes what lies in the soil to the ground, corner by corner so that patches fade out. Fields keep a crisp edge. */
   private paintSoil() {
-    const { soil, terrain, fields } = this.sim, color = this.land.geometry.getAttribute('color') as THREE.BufferAttribute, out = color.array as Uint8Array;
+    const { soil, terrain, fields } = this.sim, color = this.land.getAttribute('color') as THREE.BufferAttribute, out = color.array as Uint8Array;
     const has = (x: number, z: number, k: Soil) => +(inside(x, z) && soil[idx(x, z)] === k && terrain[idx(x, z)] === T.Grass);
-    const pos = this.land.geometry.getAttribute('position').array;
+    const pos = this.land.getAttribute('position').array;
     for (let i = 0; i < TILES; i++) {
       const plough = fields.has(i) ? 255 : 0;
       for (let v = 0; v < 6; v++) {

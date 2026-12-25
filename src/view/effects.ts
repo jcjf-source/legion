@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Breed, KINDS, N, idx } from '../sim/config';
+import { Breed, KINDS, N, SQUAD, idx, sectorCentre } from '../sim/config';
 import type { FlowField } from '../sim/flow';
 import type { Sim, SimEvent } from '../sim/sim';
 import { dress, env } from './env';
@@ -10,12 +10,15 @@ import { hash01 } from '../sim/rng';
 import { release } from './geometry';
 
 /** Splash colour by breed. */
-const GOO = [[0.32, 0.02, 0.16], [0.36, 0.24, 0.05], [0.08, 0.16, 0.24], [0.42, 0.1, 0.02], [0.4, 0.02, 0.12], [0.05, 0.26, 0.17]];
-const FIRE = [1, 0.42, 0.12], VOLT = [0.35, 0.75, 1];
+const GOO = [[0.32, 0.02, 0.16], [0.36, 0.24, 0.05], [0.08, 0.16, 0.24], [0.42, 0.1, 0.02], [0.4, 0.02, 0.12], [0.05, 0.26, 0.17], [0.24, 0.12, 0.34], [0.22, 0.34, 0.02], [0.42, 0.3, 0.3], [0.45, 0.16, 0.02]];
+const FIRE = [1, 0.42, 0.12], VOLT = [0.35, 0.75, 1], ACID = [0.55, 1, 0.1];
+/** How high the winged fly, for aiming at them. */
+const ALOFT = 1.9;
 const CHUNKS = 160, RUINS = 140, WALKERS = 90, BIRDS = 14;
 /** Seconds a ruin stays before it is cleared away. */
 const RUIN_LIFE = 50;
 const CLOTHES = [0xb8483a, 0x2f6f8f, 0xe0b04a, 0xe9e2d2, 0x4c7a4a, 0x6a4a7a, 0x39434c].map((c) => new THREE.Color(c));
+const COAT = new THREE.Color(0x3f6fb0);
 const PAINT = [0xf5f5f2, 0xc23b27, 0x1f6f78, 0xe0a030, 0x2f3b44, 0x9fb1b8, 0x3c6e47, 0x7c2f3e].map((c) => new THREE.Color(c));
 /** Whether a spot is within `margin` tiles of the screen. */
 type Sees = (x: number, z: number, margin: number) => boolean;
@@ -45,6 +48,8 @@ export class Effects {
   private walkers: THREE.InstancedMesh;
   private walkList: { from: number; to: number; k: number; side: number; pace: number }[] = [];
   private birds: THREE.InstancedMesh;
+  private squad: THREE.InstancedMesh;
+  private globs: { x: number; z: number; tx: number; tz: number; t: number; time: number }[] = [];
   private m = new THREE.Matrix4();
   private puffWait = 0;
   private clock = 0;
@@ -52,7 +57,7 @@ export class Effects {
   constructor(private sim: Sim, buildings: Buildings, private lights: LightField, private sees: Sees) {
     this.shells = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.11, 0), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 2.2, 0.7) }), 64);
     this.chunks = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.6, 0.8), dress(new THREE.MeshStandardMaterial({ color: 0x5d5148 }), { key: 'chunk' }), CHUNKS);
-    const solid = litMaterial(), copies = (name: 'car' | 'ruin' | 'rubble' | 'walker', n: number, lit: number) => {
+    const solid = litMaterial(), copies = (name: 'car' | 'ruin' | 'rubble' | 'walker' | 'trooper', n: number, lit: number) => {
       const geo = buildings.model(name).clone();
       geo.setAttribute('lit', new THREE.InstancedBufferAttribute(new Float32Array(n).fill(lit), 1));
       return new THREE.InstancedMesh(geo, solid, n);
@@ -62,7 +67,9 @@ export class Effects {
     this.ruins = [copies('ruin', RUINS, 40), copies('rubble', RUINS, 20)];
     this.walkers = copies('walker', WALKERS, 1);
     this.walkers.setColorAt(0, CLOTHES[0]);
-    for (const o of [...this.ruins, this.walkers]) o.receiveShadow = true;
+    this.squad = copies('trooper', SQUAD.most, 1);
+    this.squad.setColorAt(0, CLOTHES[0]);
+    for (const o of [...this.ruins, this.walkers, this.squad]) o.receiveShadow = true;
     // Gulls over the roofs: two wings each, flapped by the shader
     const wings = new THREE.BufferGeometry();
     wings.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.05, 0, 0, -0.035, 0.2, 0, -0.045, 0, 0, -0.035, 0, 0, 0.05, -0.2, 0, -0.045], 3));
@@ -84,8 +91,8 @@ export class Effects {
         void main() { float rim = pow(abs(dot(normalize(vN), vV)), 1.6); gl_FragColor = vec4(vec3(0.75, 0.88, 1.0) * rim * pow(1.0 - vL, 1.4) * 0.42 * uNight * (1.0 + uRain * 0.6), 0.0); }`,
     }), 120);
     this.cones.renderOrder = 6;
-    for (const o of [this.shells, this.chunks, this.cones, this.cars, this.walkers, this.birds, ...this.ruins]) { o.frustumCulled = false; o.count = 0; }
-    this.group.add(this.stains.mesh, ...this.ruins, this.shells, this.chunks, this.cones, this.cars, this.walkers, this.birds, this.smoke.mesh, this.fire.mesh, this.beams.mesh);
+    for (const o of [this.shells, this.chunks, this.cones, this.cars, this.walkers, this.squad, this.birds, ...this.ruins]) { o.frustumCulled = false; o.count = 0; }
+    this.group.add(this.stains.mesh, ...this.ruins, this.shells, this.chunks, this.cones, this.cars, this.walkers, this.squad, this.birds, this.smoke.mesh, this.fire.mesh, this.beams.mesh);
   }
 
   dispose() { release(this.group); }
@@ -168,10 +175,23 @@ export class Effects {
     };
     for (const e of events) {
       if (e.k === 'boom') {
-        this.blast(e.x, e.z, 1.25);
-        this.fling(e.x, e.z, 5, 1);
+        this.blast(e.x, e.z, e.big ? 2.1 : 1.25);
+        this.fling(e.x, e.z, e.big ? 9 : 5, e.big ? 1.4 : 1);
         if (this.burns.length < 26) this.burns.push({ x: e.x, z: e.z, t: 0, life: rnd(2.5, 5), size: rnd(0.4, 0.75) });
         jolt(e.x, e.z, 0.22);
+      } else if (e.k === 'burn') {
+        for (let i = 0; i < 4; i++) { const a = rnd(0, 6.28), r = rnd(0, 1.2); if (this.burns.length < 60) this.burns.push({ x: e.x + Math.cos(a) * r, z: e.z + Math.sin(a) * r, t: 0, life: e.time, size: rnd(0.7, 1) }); }
+      } else if (e.k === 'spit') {
+        if (this.globs.length < 120) this.globs.push({ ...e, t: 0, time: 0.45 });
+      } else if (e.k === 'mend') {
+        this.flash(e.x, e.z, 2.6, [1, 0.6, 0.7], 1.1, 0.5);
+        if (near) for (let i = 0; i < 7; i++) { const a = rnd(0, 6.28), r = rnd(0.4, 2.2); this.fire.add({ x: e.x + Math.cos(a) * r, y: 0.25, z: e.z + Math.sin(a) * r, vy: rnd(0.5, 1), size: 0.07, life: rnd(0.5, 0.9), r: 3.4, g: 1.9, b: 2.2 }); }
+      } else if (e.k === 'rifle') {
+        const y = e.air ? ALOFT : 0.25;
+        this.beams.add([e.x, 0.42, e.z, e.tx, y, e.tz], [3, 2, 0.9], near ? 0.03 : 0.1, 0.06);
+        if (near) this.fire.add({ x: e.x + (e.tx - e.x) * 0.15, y: 0.42, z: e.z + (e.tz - e.z) * 0.15, size: 0.13, life: 0.05, r: 7, g: 5, b: 2 });
+      } else if (e.k === 'fall') {
+        this.stains.add(e.x, e.z, 0.3, [0.2, 0.03, 0.03]);
       } else if (e.k === 'shell') {
         this.shellList.push({ ...e, t: 0 });
         this.fire.add({ x: e.x, y: 0.9, z: e.z, size: 0.55, life: 0.16, r: 7, g: 4, b: 1.6 });
@@ -190,33 +210,38 @@ export class Effects {
       } else if (e.k === 'shot') {
         const d = Math.hypot(e.tx - e.x, e.tz - e.z) || 1, ux = (e.tx - e.x) / d, uz = (e.tz - e.z) / d, side = Math.random() < 0.5 ? 0.09 : -0.09;
         const mx = e.x + ux * 0.75 - uz * side, mz = e.z + uz * 0.75 + ux * side;
-        this.flash(mx, mz, 1.9, FIRE, 1.7, 0.09);
-        if (!near) { this.beams.add([mx, 1.4, mz, e.tx, 0.2, e.tz], [2.2, 1.2, 0.4], 0.16, 0.07); continue; }
+        const ty = e.air ? ALOFT : 0.2;
+        this.flash(mx, mz, e.form === 2 ? 3 : 1.9, FIRE, e.form === 2 ? 3 : 1.7, 0.09);
+        if (e.form === 1) for (let i = 0; i < 2; i++) this.fire.add({ x: e.tx + rnd(-0.9, 0.9), y: ty + rnd(-0.1, 0.4), z: e.tz + rnd(-0.9, 0.9), size: rnd(0.25, 0.5), life: 0.13, r: 5, g: 3, b: 1.2 });
+        if (e.form === 1 && e.air && near && Math.random() < 0.5) this.smoke.add({ x: e.tx, y: ty + 0.2, z: e.tz, size: 0.2, grow: 0.5, life: 1.1, r: 0.1, g: 0.1, b: 0.1, a: 0.5 });
+        if (e.form === 2) { this.beams.add([mx, 1.4, mz, e.tx, ty, e.tz], [4, 3, 2], near ? 0.05 : 0.16, 0.16); this.fire.add({ x: e.tx, y: ty, z: e.tz, size: 0.6, life: 0.12, r: 6, g: 4, b: 2 }); }
+        if (!near) { this.beams.add([mx, 1.4, mz, e.tx, ty, e.tz], [2.2, 1.2, 0.4], 0.16, 0.07); continue; }
         // A short streak somewhere along the path reads as a bullet; a full line reads as a laser.
-        const k = rnd(0.15, 0.6), at = (q: number) => [mx + (e.tx - mx) * q, 1.4 + (0.2 - 1.4) * q, mz + (e.tz - mz) * q];
+        const k = rnd(0.15, 0.6), at = (q: number) => [mx + (e.tx - mx) * q, 1.4 + (ty - 1.4) * q, mz + (e.tz - mz) * q];
         this.beams.add([...at(k), ...at(Math.min(1, k + 0.38))], [5, 2.6, 0.8], 0.045, 0.07);
         this.fire.add({ x: mx, y: 1.4, z: mz, size: rnd(0.16, 0.3), life: 0.06, r: 8, g: 5, b: 2 });
-        this.fire.add({ x: e.tx, y: 0.2, z: e.tz, vy: 2, vx: rnd(-1.5, 1.5), vz: rnd(-1.5, 1.5), size: 0.04, life: 0.25, r: 7, g: 4, b: 1.5, weight: 7 });
+        this.fire.add({ x: e.tx, y: ty, z: e.tz, vy: 2, vx: rnd(-1.5, 1.5), vz: rnd(-1.5, 1.5), size: 0.04, life: 0.25, r: 7, g: 4, b: 1.5, weight: 7 });
       } else if (e.k === 'die') {
-        const c = GOO[e.breed] ?? GOO[0], big = e.breed === Breed.Breaker;
+        const c = GOO[e.breed] ?? GOO[0], big = e.breed === Breed.Breaker || e.breed === Breed.Carrier, y = e.breed === Breed.Winged ? ALOFT : 0.2;
         if (big || Math.random() < 0.55) this.stains.add(e.x + rnd(-0.1, 0.1), e.z + rnd(-0.1, 0.1), big ? 1.9 : rnd(0.2, 0.42), c);
         if (big) { this.blast(e.x, e.z, 1.9, 0.6); jolt(e.x, e.z, 0.4); }
         if (!near) continue;
-        for (let i = 0; i < (big ? 26 : 3); i++) this.smoke.add({ x: e.x, y: 0.2, z: e.z, vx: rnd(-1.6, 1.6), vz: rnd(-1.6, 1.6), vy: rnd(0.8, 2.6), size: big ? 0.14 : 0.055, life: rnd(0.35, 0.8), r: c[0] * 2.5, g: c[1] * 2.5, b: c[2] * 2.5, a: 1.6, weight: 7 });
+        for (let i = 0; i < (big ? 26 : 3); i++) this.smoke.add({ x: e.x, y, z: e.z, vx: rnd(-1.6, 1.6), vz: rnd(-1.6, 1.6), vy: rnd(0.8, 2.6), size: big ? 0.14 : 0.055, life: rnd(0.35, 0.8), r: c[0] * 2.5, g: c[1] * 2.5, b: c[2] * 2.5, a: 1.6, weight: 7 });
       } else if (e.k === 'arc') {
         const [x, z] = e.pts;
+        const tint = e.form === 1 ? [2.2, 1.6, 5.4] : e.form === 2 ? [0.9, 4.2, 2.8] : [1.1, 2.6, 5];
         this.flash(x, z, 4, VOLT, 3, 0.18);
         for (let k = 2; k < e.pts.length; k += 2) {
-          const tx = e.pts[k], tz = e.pts[k + 1], steps = 5;
+          const tx = e.pts[k], tz = e.pts[k + 1], steps = 5, ty = e.air?.[k / 2 - 1] ? ALOFT : 0.2;
           let p = [x, 1.68, z];
           for (let i = 1; i <= steps; i++) {
             const f = i / steps, j = i < steps ? 0.42 : 0;
-            const q = [x + (tx - x) * f + rnd(-j, j), 1.68 + (0.2 - 1.68) * f + rnd(-j, j) * 0.7, z + (tz - z) * f + rnd(-j, j)];
-            this.beams.add([...p, ...q], [1.1, 2.6, 5], near ? 0.06 : 0.16, 0.2);
+            const q = [x + (tx - x) * f + rnd(-j, j), 1.68 + (ty - 1.68) * f + rnd(-j, j) * 0.7, z + (tz - z) * f + rnd(-j, j)];
+            this.beams.add([...p, ...q], tint, near ? 0.06 : 0.16, 0.2);
             p = q;
           }
           this.flash(tx, tz, 1.6, VOLT, 1.6, 0.16);
-          this.fire.add({ x: tx, y: 0.25, z: tz, size: 0.32, life: 0.14, r: 1.4, g: 3.4, b: 6 });
+          this.fire.add({ x: tx, y: ty + 0.05, z: tz, size: 0.32, life: 0.14, r: 1.4, g: 3.4, b: 6 });
         }
       }
     }
@@ -225,8 +250,10 @@ export class Effects {
 
   /** `dt` is game time, so effects slow down and freeze along with the battle. */
   /** `life` is the share of people and birds to show, and `still` leaves out the birds for those who asked for calm. */
-  update(dt: number, near: boolean, eye: { x: number; z: number; span: number }, life: number, still = false) {
+  update(dt: number, near: boolean, eye: { x: number; z: number; span: number }, life: number, still = false, alpha = 1) {
     this.clock += dt;
+    this.march(alpha);
+    this.lob(dt);
     this.shake *= Math.exp(-dt * 5);
     this.shellList = this.shellList.filter((s) => (s.t += dt) < s.time);
     this.shellList.forEach((s, i) => {
@@ -254,6 +281,37 @@ export class Effects {
     this.decay(dt);
     this.stroll(dt, eye.span < 32 ? life : 0, eye);
     this.wheel(!still && eye.span > 11 && eye.span < 48 ? life : 0);
+  }
+
+  /** The militia, where the rules have them. */
+  private march(alpha: number) {
+    const { troops } = this.sim;
+    let n = 0;
+    for (const t of troops) {
+      const x = t.px + (t.x - t.px) * alpha, z = t.pz + (t.z - t.pz) * alpha, moving = Math.hypot(t.x - t.px, t.z - t.pz) > 0.005;
+      if (n >= SQUAD.most || !this.sees(x, z, 0.6)) continue;
+      this.squad.setMatrixAt(n, this.m.compose(this.spot.set(x, 0.02 + (moving ? Math.abs(Math.sin(this.clock * 11 + n)) * 0.04 : 0), z), this.turn.setFromEuler(this.tilt.set(0, t.aim, 0)), this.size.setScalar(1.15)));
+      this.squad.setColorAt(n++, COAT);
+    }
+    this.squad.count = n;
+    this.squad.visible = n > 0;
+    if (n) this.squad.instanceMatrix.needsUpdate = this.squad.instanceColor!.needsUpdate = true;
+  }
+
+  /** Acid on its way from spitters to buildings. */
+  private lob(dt: number) {
+    this.globs = this.globs.filter((g) => {
+      const was = g.t;
+      g.t += dt;
+      const k = Math.min(1, g.t / g.time);
+      if (dt > 0) this.fire.add({ x: g.x + (g.tx - g.x) * k, y: 0.4 + Math.sin(k * Math.PI) * 1.4 + k * 0.3, z: g.z + (g.tz - g.z) * k, size: 0.2, life: 0.18, r: 1.6, g: 3.2, b: 0.2 });
+      if (g.t < g.time) return true;
+      if (was < g.time) {
+        this.flash(g.tx, g.tz, 1.8, ACID, 1.4, 0.3);
+        for (let i = 0; i < 5; i++) this.fire.add({ x: g.tx, y: 0.7, z: g.tz, vx: rnd(-1.5, 1.5), vz: rnd(-1.5, 1.5), vy: rnd(0.8, 2), size: 0.1, life: 0.45, r: 1.3, g: 2.6, b: 0.2, weight: 7 });
+      }
+      return false;
+    });
   }
 
   /** Keeps ruins where things fell, until they sink away or something is built on them. */
@@ -352,7 +410,7 @@ export class Effects {
     }
     if (!puff) return;
     for (const n of this.sim.nests()) {
-      const x = (n % 3) * 48 + 24, z = Math.floor(n / 3) * 48 + 24;
+      const [x, z] = sectorCentre(n);
       if (Math.abs(x - eye.x) > reach + 14 || Math.abs(z - eye.z) > reach + 14) continue;
       const a = rnd(0, 6.28), r = rnd(1, 15);
       this.fire.add({ x: x + Math.cos(a) * r, y: 0.2, z: z + Math.sin(a) * r, vy: rnd(0.3, 0.9), vx: rnd(-0.3, 0.3), vz: rnd(-0.3, 0.3), size: rnd(0.05, 0.1), life: rnd(1.5, 3.5), r: 5, g: 0.9, b: 2.4 });

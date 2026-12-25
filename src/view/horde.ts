@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { MAX_CREATURES } from '../sim/config';
+import { Breed, MAX_CREATURES } from '../sim/config';
 import type { Sim } from '../sim/sim';
 import { GLSL, LIT, detail, env } from './env';
 import { Shape, release } from './geometry';
@@ -108,9 +108,26 @@ function farCreature(): THREE.BufferGeometry {
   return g;
 }
 
+/** Two pairs of ragged wings, for the creatures that fly. A `leg` of 2 tells the shader to beat them. */
+function wings(): THREE.BufferGeometry {
+  const s = new Shape(), V = 0xb9a3d6, D = 0x5b3f78, H = 0xd9a6ff;
+  for (const d of [-1, 1]) {
+    const root = [d * 0.06, 0.3, 0.12], back = [d * 0.06, 0.3, -0.12], elbow = [d * 0.55, 0.42, 0.3], tip = [d * 1.15, 0.36, -0.02], notch = [d * 0.7, 0.34, -0.16], heel = [d * 0.42, 0.32, -0.34];
+    s.tri(root, elbow, notch, V).tri(elbow, tip, notch, V).tri(root, notch, heel, V).tri(root, heel, back, D);
+    // Veins along the leading edge
+    s.quad(root, elbow, [elbow[0], elbow[1] + 0.01, elbow[2] - 0.035], [root[0], root[1] + 0.01, root[2] - 0.05], D).quad(elbow, tip, tip, [elbow[0], elbow[1] + 0.01, elbow[2] - 0.035], H, 0.5);
+    s.tri([d * 0.05, 0.28, -0.14], [d * 0.6, 0.3, -0.42], [d * 0.24, 0.27, -0.52], V);
+  }
+  const g = s.build();
+  g.setAttribute('leg', new THREE.Float32BufferAttribute(new Array(g.getAttribute('position').count).fill(2), 1));
+  return g;
+}
+
 /** The closest this many creatures get the detailed model, and keep it until they fall behind the second number. */
 const NEAR = 660, NEAR_KEEP = 800, NEAR_MOST = 1000;
 const BINS = 128;
+/** How high the winged fly, in wall heights. */
+const ALOFT = 2.2;
 
 /** One model drawn many times over, with a shadow under each. */
 class Crowd {
@@ -156,6 +173,7 @@ export class HordeView {
   group = new THREE.Group();
   private near: Crowd;
   private far: Crowd;
+  private wings: Crowd;
   private yaw = new Float32Array(MAX_CREATURES);
   private ids = new Int32Array(MAX_CREATURES);
   private lift = new Float32Array(MAX_CREATURES);
@@ -178,18 +196,23 @@ export class HordeView {
         void main() {
           float ph = uWalk * 15.0 + look.x * 40.0;
           vec3 p = position;
-          p.y += max(0.0, sin(ph) * leg) * 0.09;
-          p.z += cos(ph) * leg * 0.07;
-          p.y += abs(sin(ph * 0.5)) * 0.03 * (1.0 - abs(leg));
+          float wing = step(1.5, leg), step1 = leg * (1.0 - wing);
+          p.y += max(0.0, sin(ph) * step1) * 0.09;
+          p.z += cos(ph) * step1 * 0.07;
+          p.y += abs(sin(ph * 0.5)) * 0.03 * (1.0 - abs(step1)) * (1.0 - wing);
+          p.y += wing * abs(p.x) * (0.1 + 0.75 * sin(uWalk * 21.0 + look.x * 40.0));
           // Climbers are longer and leaner, and pale enough to pick out in a crowd.
           // Shellbacks are humped, runners slim, and breakers tower over everything.
           float climber = step(0.5, look.y) * step(look.y, 1.5), shelled = step(1.5, look.y) * step(look.y, 2.5);
           float runner = step(2.5, look.y) * step(look.y, 3.5), breaker = step(3.5, look.y) * step(look.y, 4.5);
           // Grounded ones hug the floor under broad plates of green copper.
-          float copper = step(4.5, look.y);
-          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.34, 0.05) + runner * vec2(-0.34, 0.3) + copper * vec2(0.42, 0.16);
-          p.y *= 1.0 + shelled * 0.6 + breaker * 0.25 - copper * 0.32 + climber * 0.18;
-          float s = uScale * (0.85 + look.x * 0.4) * (1.0 + breaker * 2.4 / max(1.0, uScale * 0.7) - runner * 0.12 + copper * 0.16);
+          float copper = step(4.5, look.y) * step(look.y, 5.5);
+          // Winged ones are slight, spitters carry a raised sac, menders are pale and round, and carriers drag a huge swollen belly.
+          float flyer = step(5.5, look.y) * step(look.y, 6.5), spitter = step(6.5, look.y) * step(look.y, 7.5), mender = step(7.5, look.y) * step(look.y, 8.5), carrier = step(8.5, look.y);
+          float rear = (1.0 - smoothstep(-0.25, 0.1, position.z)) * (1.0 - abs(step1));
+          p.xz *= 1.0 + climber * vec2(0.2, 0.12) + shelled * vec2(0.34, 0.05) + runner * vec2(-0.34, 0.3) + copper * vec2(0.42, 0.16) - flyer * vec2(0.25, 0.0) * (1.0 - wing) + mender * vec2(0.3, -0.05) + rear * (spitter * vec2(0.35, 0.1) + carrier * vec2(1.0, 0.3));
+          p.y *= 1.0 + shelled * 0.6 + breaker * 0.25 - copper * 0.32 + climber * 0.18 + mender * 0.35 + rear * (spitter * 0.8 + carrier * 0.9);
+          float s = uScale * (0.85 + look.x * 0.4) * (1.0 + breaker * 2.4 / max(1.0, uScale * 0.7) - runner * 0.12 + copper * 0.16 + carrier * 1.5 / max(1.0, uScale * 0.7) + mender * 0.15);
           float c = cos(where.w), n = sin(where.w);
           mat3 r = mat3(c, 0.0, -n, 0.0, 1.0, 0.0, n, 0.0, c);
           vec3 w = r * p * s + where.xyz;
@@ -201,13 +224,18 @@ export class HordeView {
           base = mix(base, color * 0.5 + vec3(0.6, 0.12, 0.03), runner * body);
           base = mix(base, color + vec3(0.16, 0.0, 0.03), breaker * body);
           base = mix(base, color * 0.35 + vec3(0.04, 0.16, 0.12), copper * body);
+          base = mix(base, color * 0.5 + vec3(0.3, 0.24, 0.42), flyer * body);
+          base = mix(base, color * 0.5 + vec3(0.22, 0.34, 0.02), spitter * body);
+          base = mix(base, color * 0.4 + vec3(0.62, 0.5, 0.52), mender * body);
+          base = mix(base, mix(color * 0.7, vec3(0.62, 0.24, 0.05), rear * smoothstep(0.1, 0.3, position.y)), carrier * body);
           // From play distance a crowd is only backs, so each kind wears its own colour there, paler or darker
           // than its neighbours as well as a different hue.
-          vec3 mark = vec3(0.5, 0.05, 0.3) + climber * vec3(0.42, 0.46, 0.04) + shelled * vec3(-0.36, 0.2, 0.34) + runner * vec3(0.48, 0.08, -0.28) + breaker * vec3(0.14, 0.0, 0.0) + copper * vec3(-0.32, 0.8, 0.22);
+          vec3 mark = vec3(0.5, 0.05, 0.3) + climber * vec3(0.42, 0.46, 0.04) + shelled * vec3(-0.36, 0.2, 0.34) + runner * vec3(0.48, 0.08, -0.28) + breaker * vec3(0.14, 0.0, 0.0) + copper * vec3(-0.32, 0.8, 0.22) + flyer * vec3(0.12, 0.3, 0.6) + spitter * vec3(0.08, 0.75, -0.26) + mender * vec3(0.5, 0.85, 0.65) + carrier * vec3(0.2, 0.2, -0.24);
           base = mix(base, mark * (0.55 + 0.9 * smoothstep(0.12, 0.42, position.y)), body * (0.22 + 0.45 * smoothstep(1.08, 1.7, uScale)) * smoothstep(0.08, 0.3, position.y));
           base = tone(base);
           vec3 hot = mix(mix(mix(vec3(1.0, 0.09, 0.3), vec3(1.0, 0.55, 0.08), climber), vec3(0.15, 0.7, 1.0), shelled), vec3(1.0, 0.25, 0.03), runner);
           hot = mix(hot, vec3(0.15, 1.0, 0.5), copper);
+          hot = mix(mix(mix(mix(hot, vec3(0.7, 0.4, 1.0), flyer), vec3(0.6, 1.0, 0.05), spitter), vec3(1.0, 0.8, 0.85), mender), vec3(1.0, 0.45, 0.05) * 1.6, carrier);
           // A heap of them only reads if neighbours differ, so each has its own shade.
           base *= 0.68 + 0.64 * fract(look.x * 7.31);
           vBase = base; vHot = hot; vW = w; vN = nn; vO = p; vON = normal; vGlow = glow; vTurn = vec2(c, n);
@@ -259,12 +287,13 @@ export class HordeView {
     const dark = new THREE.ShaderMaterial({
       uniforms: this.uniforms, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
       vertexShader: `attribute vec4 where; attribute vec2 look; uniform float uScale; varying vec2 vQ;
-        void main() { vQ = position.xz; float s = uScale * 0.42 * (1.0 + step(3.5, look.y) * step(look.y, 4.5) * 2.2); gl_Position = projectionMatrix * viewMatrix * vec4(where.x + position.x * s, 0.025 + step(0.1, where.y) * where.y, where.z + position.z * s, 1.0); }`,
+        void main() { vQ = position.xz; float s = uScale * 0.42 * (1.0 + step(3.5, look.y) * step(look.y, 4.5) * 2.2 + step(8.5, look.y) * 1.6); gl_Position = projectionMatrix * viewMatrix * vec4(where.x + position.x * s, 0.025 + step(0.1, where.y) * where.y * (1.0 - step(5.5, look.y) * step(look.y, 6.5)), where.z + position.z * s, 1.0); }`,
       fragmentShader: 'varying vec2 vQ; void main() { gl_FragColor = vec4(0.0, 0.0, 0.0, 0.55 * smoothstep(1.0, 0.2, length(vQ))); }',
     });
     this.near = new Crowd(NEAR_MOST, creature(), mat, dark);
     this.far = new Crowd(MAX_CREATURES, farCreature(), mat, dark);
-    this.group.add(this.near.body, this.near.shadow, this.far.body, this.far.shadow);
+    this.wings = new Crowd(MAX_CREATURES / 2, wings(), mat, dark);
+    this.group.add(this.near.body, this.near.shadow, this.far.body, this.far.shadow, this.wings.body);
   }
 
   dispose() { release(this.group); }
@@ -274,7 +303,7 @@ export class HordeView {
    * to use, 0 to 1, and the closest creatures get them. Below 0 nobody does, not even breakers.
    */
   update(alpha: number, dt: number, scale: number, visible: boolean, rich: number, eye: THREE.Vector3, walls: Float64Array) {
-    const { sim, near, far, away, fine, bins } = this, n = sim.count;
+    const { sim, near, far, wings, away, fine, bins } = this, n = sim.count;
     this.group.visible = visible && n > 0;
     if (!this.group.visible) return;
     this.uniforms.uScale.value = scale;
@@ -284,21 +313,21 @@ export class HordeView {
     everyone: for (let i = 0; i < n; i++) {
       const x = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha, z = sim.pz[i] + (sim.cz[i] - sim.pz[i]) * alpha;
       // Out of sight costs nothing. Breakers are big enough to reach in from further off.
-      const m = sim.breed[i] === 4 ? margin + 2 : margin;
+      const breed = sim.breed[i], m = breed === Breed.Breaker || breed === Breed.Carrier || breed === Breed.Winged ? margin + 2 : margin;
       for (let p = 0; p < 24; p += 4)
         if (walls[p] * x + walls[p + 1] * 0.5 + walls[p + 2] * z + walls[p + 3] < -m) { away[i] = -1; this.ids[i] = -1; continue everyone; }
-      const want = Math.atan2(sim.vx[i], sim.vz[i]);
+      const want = Math.atan2(sim.vx[i], sim.vz[i]), up1 = breed === Breed.Winged ? ALOFT : sim.onWall[i];
       // Everyone's own idea of distance is a little off, so detail never ends in a clean line.
       const d = Math.sqrt((x - ex) * (x - ex) + up + (z - ez) * (z - ez)) * (0.94 + 0.12 * ((sim.cid[i] * 0.618034) % 1));
       if (this.ids[i] !== sim.cid[i]) {
         this.ids[i] = sim.cid[i];
         this.yaw[i] = want;
-        this.lift[i] = sim.onWall[i];
+        this.lift[i] = up1;
         fine[i] = d < this.edge ? 1 : 0;
       } else {
         const turn = want - this.yaw[i];
         this.yaw[i] += (turn - TURN * Math.round(turn / TURN)) * k;
-        this.lift[i] += (sim.onWall[i] - this.lift[i]) * k;
+        this.lift[i] += (up1 - this.lift[i]) * k;
       }
       away[i] = d;
       shown++;
@@ -321,14 +350,14 @@ export class HordeView {
     } else this.edge = rich > 0 ? Infinity : 0;
     const edge = this.edge, keep = edge && edge < Infinity ? reach(NEAR_KEEP * rich) : edge;
 
-    near.n = far.n = 0;
+    near.n = far.n = wings.n = 0;
     for (let i = 0; i < n; i++) {
       const d = away[i];
       if (d < 0) continue;
       // Once drawn one way, stay that way until well past the edge.
       if (fine[i] ? d >= keep : d < edge) fine[i] ^= 1;
-      // Breakers are few, and far too big for the plain model to pass.
-      if (sim.breed[i] === 4) fine[i] = rich < 0 ? 0 : 1;
+      // Breakers and carriers are few, and far too big for the plain model to pass.
+      if (sim.breed[i] === Breed.Breaker || sim.breed[i] === Breed.Carrier) fine[i] = rich < 0 ? 0 : 1;
       const c = fine[i] && near.n < NEAR_MOST ? near : far, o = c.n * 4, q = c.n++ * 2;
       c.at[o] = sim.px[i] + (sim.cx[i] - sim.px[i]) * alpha;
       c.at[o + 1] = this.lift[i] * 0.78 + 0.01;
@@ -336,8 +365,14 @@ export class HordeView {
       c.at[o + 3] = this.yaw[i];
       c.kind[q] = (sim.cid[i] * 0.618034) % 1;
       c.kind[q + 1] = sim.breed[i];
+      if (sim.breed[i] !== Breed.Winged || wings.n >= MAX_CREATURES / 2) continue;
+      const w = wings.n++;
+      for (let e = 0; e < 4; e++) wings.at[w * 4 + e] = c.at[o + e];
+      wings.kind[w * 2] = c.kind[q];
+      wings.kind[w * 2 + 1] = c.kind[q + 1];
     }
     near.finish();
     far.finish();
+    wings.finish();
   }
 }

@@ -1,7 +1,7 @@
 // Every balance number lives here, so tuning never means hunting through the code.
 
 export const SECTOR = 48;
-export const SECTORS = 3;
+export const SECTORS = 5;
 export const N = SECTOR * SECTORS;
 export const TILES = N * N;
 
@@ -15,7 +15,8 @@ export const enum Owner { None, City, Hive }
 
 export type Kind =
   | 'hall' | 'outpost' | 'camp' | 'home' | 'shop' | 'work'
-  | 'turbine' | 'coal' | 'depot' | SiteKind | 'warehouse' | 'foundry' | ServiceKind | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
+  | 'turbine' | 'coal' | 'depot' | SiteKind | 'warehouse' | 'foundry' | ServiceKind | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar'
+  | 'watch' | 'battery' | 'barracks';
 
 export interface KindDef {
   name: string;
@@ -58,6 +59,9 @@ export const KINDS: Record<Kind, KindDef> = {
   gun: { name: 'Gun tower', size: 1, hp: 260, cost: 300, upkeep: 4, power: 2, lure: 180 },
   arc: { name: 'Arc tower', size: 1, hp: 320, cost: 550, upkeep: 7, power: 5, lure: 180 },
   mortar: { name: 'Mortar', size: 1, hp: 220, cost: 800, upkeep: 9, power: 4, lure: 180 },
+  watch: { name: 'Watchtower', size: 1, hp: 280, cost: 450, upkeep: 6, power: 1, lure: 180 },
+  battery: { name: 'Battery', size: 2, hp: 420, cost: 1000, upkeep: 8, lure: 150 },
+  barracks: { name: 'Barracks', size: 2, hp: 720, cost: 1500, upkeep: 30, power: 2, lure: 150 },
 };
 
 export const WEAPONS = {
@@ -65,6 +69,34 @@ export const WEAPONS = {
   arc: { range: 4.6, min: 0, cooldown: 0.8, damage: 24, targets: 10 },
   mortar: { range: 17, min: 4, cooldown: 2.4, damage: 18, splash: 2, targets: 16, flight: 0.9 },
 } as const;
+
+/**
+ * From level 3 a tower can be refitted in one of two ways. `range` is added, and `cooldown`, `damage` and `power` multiply
+ * what the plain tower does. The rest is particular to each and lives in `Sim.fire`.
+ */
+export interface Form { name: string; text: string; cost: number; range: number; cooldown: number; damage: number; power: number }
+export const FORM_FROM = 3;
+export const FORMS: Record<'gun' | 'arc' | 'mortar', [Form, Form]> = {
+  gun: [
+    { name: 'Flak gun', text: 'Shells burst among up to 6 creatures. Goes for winged ones first, at three times the damage.', cost: 500, range: 1.5, cooldown: 1, damage: 0.45, power: 1.25 },
+    { name: 'Long gun', text: 'Slow, heavy shots that reach far, pierce armour and pick out the toughest.', cost: 600, range: 5, cooldown: 4, damage: 5.5, power: 1.25 }],
+  arc: [
+    { name: 'Storm coil', text: 'Hits twice as many at once, for half as much power again.', cost: 700, range: 0, cooldown: 1, damage: 1, power: 1.5 },
+    { name: 'Stun coil', text: 'Reaches further and slows whatever it hits, but does a quarter less damage.', cost: 700, range: 1.2, cooldown: 1, damage: 0.75, power: 1.25 }],
+  mortar: [
+    { name: 'Fire mortar', text: 'Leaves the ground burning, which even runners cannot outpace.', cost: 900, range: 0, cooldown: 1.15, damage: 0.8, power: 1.25 },
+    { name: 'Great mortar', text: 'Much wider blasts from much further away, but it is slow and has a bigger blind spot.', cost: 1000, range: 6, cooldown: 1.7, damage: 1.5, power: 1.5 }],
+};
+export const FLAK = { targets: 6, radius: 1.6, air: 3 };
+export const STUN = { time: 1.4, pace: 0.45 };
+export const BURN = { radius: 1.7, time: 5, damage: 14, targets: 20 }; // damage a second
+export const GREAT = { min: 7, splash: 1.6, targets: 30 };
+/** How far a watchtower's view helps other towers, and how much further they then reach. */
+export const WATCH = { radius: 7, range: 1.2 };
+/** Power that a battery can lend to towers, and for how many seconds when full. */
+export const BATTERY = { power: 40, time: 60 };
+/** The squad that a barracks turns out for each siege. It guards the ground within `reach`, and trains as tower levels open. */
+export const SQUAD = { men: 8, reach: 13, hp: 150, speed: 2.3, sight: 3.2, cooldown: 0.5, damage: 9, most: 160 };
 
 // ---- Materials. They come from sites on the right ground, and travel to a store by road.
 export type SiteKind = 'sawmill' | 'quarry' | 'mine' | 'farm';
@@ -180,7 +212,7 @@ export const CREATURE = {
 };
 
 /** What a creature can be. The hive breeds more of whichever answers the defence that hurt it most. */
-export const enum Breed { Plain, Climber, Shelled, Runner, Breaker, Grounded }
+export const enum Breed { Plain, Climber, Shelled, Runner, Breaker, Grounded, Winged, Spitter, Mender, Carrier }
 export const BREEDS = [
   { name: 'Drone', hp: 1, speed: 1, dps: 1, gun: 1, arc: 1, mortar: 1 },
   { name: 'Climber', hp: 1, speed: 1, dps: 1, gun: 1, arc: 1, mortar: 1 },
@@ -188,7 +220,24 @@ export const BREEDS = [
   { name: 'Runner', hp: 0.8, speed: 1.6, dps: 0.8, gun: 1, arc: 1, mortar: 0.2 },
   { name: 'Breaker', hp: 28, speed: 0.6, dps: 16, gun: 1, arc: 1, mortar: 1 },
   { name: 'Grounded', hp: 1, speed: 1, dps: 1, gun: 1, arc: 0.4, mortar: 1 },
+  { name: 'Winged', hp: 0.8, speed: 1.2, dps: 0.8, gun: 1, arc: 1, mortar: 0 },
+  { name: 'Spitter', hp: 1.6, speed: 0.9, dps: 1, gun: 1, arc: 1, mortar: 1 },
+  { name: 'Mender', hp: 3, speed: 0.9, dps: 0.5, gun: 1, arc: 1, mortar: 1 },
+  { name: 'Carrier', hp: 14, speed: 0.65, dps: 6, gun: 1, arc: 1, mortar: 1 },
 ];
+/** Kinds that join every horde once the hive is old enough, whatever the city does. Their share grows by `grow` each siege, up to `most`. */
+export const RARE = [
+  { breed: Breed.Winged, name: 'Winged ones', from: 11, share: 0.025, grow: 0.003, most: 0.07, text: 'They fly straight over walls to your buildings, and mortars cannot touch them. Guns and arcs can, and flak guns are best.' },
+  { breed: Breed.Spitter, name: 'Spitters', from: 14, share: 0.02, grow: 0.003, most: 0.06, text: 'They stop short and spit acid at towers and walls. Mortars and long guns outreach them.' },
+  { breed: Breed.Carrier, name: 'Carriers', from: 17, share: 0.003, grow: 0.0002, most: 0.006, text: 'They burst into six more creatures when they die, so kill them well away from town.' },
+  { breed: Breed.Mender, name: 'Menders', from: 20, share: 0.01, grow: 0.0006, most: 0.018, text: 'They heal the creatures around them. Aim focus fire at them, or let long guns pick them out.' },
+];
+/** Each of these kinds is worth several plain creatures, so once one has joined, the whole horde is this much smaller. */
+export const RARE_ROOM = 0.04;
+export const SPIT = { range: 5.5, every: 2, damage: 22 };
+/** Each second, a share of full health to this many of the wounded nearby. Two menders do no more for a creature than one. */
+export const MEND_HORDE = { radius: 2.5, share: 0.06, targets: 10 };
+export const BROOD = 6;
 export const BREAKER_FROM = 7; // first siege that brings breakers
 export const BREAKER_EVERY = 150; // one per this many creatures
 export const LAST_STAND = 2; // times the usual breakers in the siege before the city breaks out
@@ -250,17 +299,19 @@ export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
 ];
 
 /** What a player can build once this many sieges are behind them. Anything not listed is there from the start. */
-export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6, quarry: 2, farm: 3, stonewall: 3, warehouse: 5, mine: 7, foundry: 8 };
+export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6, quarry: 2, farm: 3, stonewall: 3, warehouse: 5, mine: 7, foundry: 8, watch: 9, battery: 10, barracks: 12 };
 
 // ---- The campaign: hold the home zone, break out, then take the Maw.
 /** Sieges to survive before any other sector can be settled. */
 export const BREAKOUT = 25;
-/** After that, one more outpost is allowed for every few sieges survived. */
-export const CLAIM_EVERY = 3;
-/** Sieges to survive before one small camp can go in a neighbouring sector, long before outposts. */
-export const CAMP_FROM = 8;
-/** Mines and farms do this much better in a sector known for ore or for fertile ground. */
-export const PERK_YIELD = 1.5;
+/** After that, one more outpost is allowed for every second siege survived. */
+export const CLAIM_EVERY = 2;
+/** Sieges to survive before each small camp can go in a sector next to the city or another camp, long before outposts. */
+export const CAMP_AT = [8, 14, 20];
+export const CAMP_FROM = CAMP_AT[0];
+/** Sites do this much better in a sector known for their ground: near home, and in the outer ring of the map. */
+export const PERK_YIELD = { near: 1.5, far: 2 };
+export const PERK_SITE: Partial<Record<SiteKind, Perk>> = { mine: 'ore', farm: 'farm', sawmill: 'wood', quarry: 'rock' };
 /** The hive takes a new sector after these sieges, which opens a second and third front on the home zone. */
 export const BLIGHT_AT = [9, 17];
 /** Once the city has broken out, it spreads again this often. */
@@ -320,20 +371,29 @@ export const siegeBase = (n: number) =>
     * Math.pow(HORDE.steady, Math.max(0, Math.min(n, BREAKOUT) - HORDE.grownUntil))
     * Math.pow(HORDE.old, Math.max(0, n - BREAKOUT)) * (n % BIG_EVERY === 0 ? BIG_SIZE : 1));
 
-export interface SectorDef { name: string; trait: string; perk: 'none' | 'wind' | 'ore' | 'farm' }
+export type Perk = 'none' | 'wind' | 'ore' | 'farm' | 'wood' | 'rock';
+export interface SectorDef { name: string; trait: string; perk: Perk }
+/** What each kind of ground is good for. The outer ring of the map is a long way from help, and pays for it. */
+const NEAR: Record<Perk, string> = {
+  none: '', wind: 'Windy: turbines make double power', ore: 'Ore: mines and industry make 50% more', farm: 'Fertile: farms earn 50% more, and homes hold 25% more people',
+  wood: '', rock: '',
+};
+const FAR: Record<Perk, string> = {
+  none: 'Open country', wind: 'High ridges: turbines make triple power', ore: 'Rich ore: mines make twice as much, and industry 50% more', farm: 'Rich soil: farms earn twice as much, and homes hold 25% more people',
+  wood: 'Old forest: sawmills cut twice as much', rock: 'Bare crags: quarries break twice as much',
+};
+const near = (name: string, perk: Perk, trait = NEAR[perk]): SectorDef => ({ name, perk, trait }), far = (name: string, perk: Perk, trait = FAR[perk]): SectorDef => ({ name, perk, trait });
 export const SECTOR_DEFS: SectorDef[] = [
-  { name: 'Highmoor', trait: 'Windy: turbines make double power', perk: 'wind' },
-  { name: 'Stonecut', trait: 'Ore: mines and industry make 50% more', perk: 'ore' },
-  { name: 'The Maw', trait: 'Home of the hive', perk: 'none' },
-  { name: 'Barleyfield', trait: 'Fertile: farms earn 50% more, and homes hold 25% more people', perk: 'farm' },
-  { name: 'Homeground', trait: 'Your first town', perk: 'none' },
-  { name: 'Redwater', trait: 'River crossing: every eastern attack passes through', perk: 'none' },
-  { name: 'Galehead', trait: 'Windy: turbines make double power', perk: 'wind' },
-  { name: 'Greenhollow', trait: 'Fertile: farms earn 50% more, and homes hold 25% more people', perk: 'farm' },
-  { name: 'Ashfall', trait: 'Ore: mines and industry make 50% more', perk: 'ore' },
+  far('Frostholt', 'wood'), far('Skyreach', 'wind'), far('Hammerfell', 'rock'), far('Blackspine', 'ore'), far('Cinder Point', 'rock'),
+  far('Westermark', 'farm'), near('Highmoor', 'wind'), near('Stonecut', 'ore'), near('The Maw', 'none', 'Home of the hive'), far('Dreadwater', 'ore'),
+  far('Longacre', 'farm'), near('Barleyfield', 'farm'), near('Homeground', 'none', 'Your first town'), near('Redwater', 'none', 'River crossing: every eastern attack passes through'), far('Eastreach', 'wood'),
+  far('Oldwood', 'wood'), near('Galehead', 'wind'), near('Greenhollow', 'farm'), near('Ashfall', 'ore'), far('Rustmoor', 'ore'),
+  far('The Hollow', 'none', 'A sleeping lair lies here'), far('Southfold', 'farm'), far('Millrace', 'wood'), far('Gravel Head', 'rock'), far('Stormwatch', 'wind'),
 ];
-export const HOME_SECTOR = 4;
-export const HIVE_SECTOR = 2;
+export const HOME_SECTOR = 12;
+export const HIVE_SECTOR = 8;
+/** An old nest in the far corner. It wakes after this siege unless the city has burned it out, which pays well. */
+export const LAIR = { sector: 20, wakes: 34, pay: 8000 };
 
 export const idx = (x: number, z: number) => z * N + x;
 export const inside = (x: number, z: number) => x >= 0 && z >= 0 && x < N && z < N;
@@ -366,16 +426,28 @@ export const CUT_OFF_DELAY = 4;
 export const UNDO_STEPS = 10;
 
 // ---- Named sieges.
-export type OmenId = 'stampede' | 'iron' | 'beasts' | 'prongs';
+export type OmenId = 'stampede' | 'iron' | 'beasts' | 'prongs' | 'sky' | 'acid';
 export interface Omen { id: OmenId; name: string; text: string; size: number }
 export const OMENS: Omen[] = [
   { id: 'stampede', name: 'Stampede', text: 'Most of it will be runners, too fast for mortars. Guns and arcs stop them.', size: 0.8 },
   { id: 'iron', name: 'Iron tide', text: 'Most of it will be shellbacks, which shrug off guns. Bring arcs and mortars.', size: 0.8 },
   { id: 'beasts', name: 'Siege beasts', text: 'A smaller horde with three times the breakers. Focus fire brings them down.', size: 0.6 },
   { id: 'prongs', name: 'Two-pronged', text: 'A third of it will come from another edge of the map. Check both pink trails.', size: 0.7 },
+  { id: 'sky', name: 'Dark sky', text: 'Two in every five will be on the wing, flying over your walls. Guns, arcs and flak guns bring them down.', size: 0.7 },
+  { id: 'acid', name: 'Acid rain', text: 'Nearly a third of it will be spitters, which wear down towers from outside arc range. Bring mortars and long guns.', size: 0.7 },
 ];
+/** The last two need the hive to have bred their kind. Before this siege only the first four turn up. */
+export const OMEN_RARE = 16;
+export const SKY = 0.4;
+export const ACID = 0.3;
 export const OMEN_FROM = 6; // then two in every five sieges: 6, 8, 11, 13, 16, 18...
 export const STAMPEDE = 0.7; // share of runners
 export const IRON = 0.6; // share of shellbacks
 export const BEASTS = 3; // times the usual breakers
 export const PRONG_EVERY = 3; // one creature in this many comes from the other edge
+
+/** Whether a sector is in the ring around the edge of the map. */
+export const isOuter = (s: number) => { const x = s % SECTORS, z = Math.floor(s / SECTORS); return x === 0 || z === 0 || x === SECTORS - 1 || z === SECTORS - 1; };
+/** The first towns had only the middle nine sectors. Those now start this many sectors in from each edge. */
+export const RIM = 1;
+export const FIRST_SECTORS = SECTORS - RIM * 2;

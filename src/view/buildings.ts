@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { N, Soil, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
+import { HIVE_SECTOR, N, SECTOR, SECTORS, SECTOR_DEFS, Soil, T, TILES, Z, idx, inside, isOuter, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
 import type { Sim, SimEvent, Struct } from '../sim/sim';
 import { dress } from './env';
@@ -7,6 +7,9 @@ import type { LightField } from './lightfield';
 import { COLORS as C, LOOKS, SINGLE_MODELS, makeModels } from './models';
 import { Shape, release } from './geometry';
 import { SURFACE, SURFACE_TABLE } from './surfaces';
+
+/** What turns on top of a tower: as built, then its two refits. */
+const GUN_HEADS = ['gunhead', 'flakhead', 'longhead'], MORTAR_HEADS = ['mortarhead', 'firehead', 'greathead'];
 
 const TABLE = `const float KINDS[${SURFACE_TABLE.length * 5}] = float[](${SURFACE_TABLE.flat().map((v) => v.toFixed(3)).join(', ')});`;
 
@@ -211,9 +214,10 @@ function place(x: number, y: number, z: number, yaw = 0, s = 1, sy = s) {
   return mat4.compose(pos.set(x, y, z), quat.setFromAxisAngle(UP, yaw), scl.set(s, sy, s));
 }
 
-/** A 24 by 24 block of map: which trees could grow there, by species, and the ones drawn now. */
-interface Wood { spots: number[][]; meshes: (THREE.InstancedMesh | null)[]; mid: number[]; stale: boolean }
-const BLOCK = 24, BLOCKS = N / BLOCK;
+/** A square block of map: which trees could grow there, by species, and the ones drawn now. */
+interface Wood { spots: number[][]; meshes: (THREE.InstancedMesh | null)[]; mid: number[]; half: number; full: number[]; stale: boolean }
+/** Blocks of trees are this wide where the city starts, and a whole sector further out. */
+const BLOCK = SECTOR / 2;
 
 const TREES = [['pine', 'pineFar'], ['oak', 'oakFar'], ['birch', 'oakFar']];
 
@@ -278,7 +282,7 @@ export class Buildings {
   }
 
   /** A model that something else draws. */
-  model(name: 'car' | 'ruin' | 'rubble' | 'walker') { return this.models[name]; }
+  model(name: 'car' | 'ruin' | 'rubble' | 'walker' | 'trooper') { return this.models[name]; }
 
   refresh(now: number) {
     const { sim } = this;
@@ -299,7 +303,7 @@ export class Buildings {
     this.lift(now);
     for (const n of sim.nests()) {
       const [x, z] = sectorCentre(n);
-      this.batches.nest.add(place(x, 0, z, n, n === 2 ? 2.4 : 1.6), this.white, 1);
+      this.batches.nest.add(place(x, 0, z, n, n === HIVE_SECTOR ? 2.4 : 1.6), this.white, 1);
       for (let k = 0; k < 44; k++) {
         const a = hash01(k + n * 100) * 6.28, r = 5 + hash01(k * 3 + n * 50) * 13;
         const px = x + Math.cos(a) * r, pz = z + Math.sin(a) * r;
@@ -446,6 +450,7 @@ export class Buildings {
     // Improved towers wear a gold band per extra level.
     if (s.kind === 'gun' || s.kind === 'arc' || s.kind === 'mortar')
       for (let n = 1; n < s.level; n++) this.put(this.batches.band, place(x, (n - 1) * 0.2 - (s.kind === 'mortar' ? 0.2 : 0), z, 0, s.kind === 'mortar' ? 1.25 : 1, 1), this.tint, 0);
+    if (s.kind === 'arc' && s.form) this.put(this.batches[s.form === 1 ? 'stormcrown' : 'stuncrown'], place(x, 0.01, z), this.tint, lit);
     for (const name of SINGLE_MODELS[s.kind] ?? []) this.put(this.batches[name], place(x, 0.01, z), this.tint, lit);
   }
 
@@ -554,20 +559,25 @@ export class Buildings {
   /** Decides once and for all where trees would stand on an empty map. */
   private seedWoods() {
     const { sim } = this;
-    for (let sx = 0; sx < BLOCKS; sx++)
-      for (let sz = 0; sz < BLOCKS; sz++) {
-        const spots: number[][] = [[], [], []];
-        for (let z = sz * BLOCK; z < (sz + 1) * BLOCK; z++)
-          for (let x = sx * BLOCK; x < (sx + 1) * BLOCK; x++) {
-            const i = idx(x, z), t = sim.terrain[i];
-            if (t !== T.Forest && (t !== T.Grass || hash01(i + 99) >= 0.03)) continue;
-            const pick = hash01(i * 3), kind = pick < 0.5 ? 0 : pick < 0.88 ? 1 : 2;
-            spots[kind].push(i);
-            // Woods are thicker than one tree a tile.
-            if (t === T.Forest && hash01(i * 13) < 0.45) spots[kind].push(i + TILES);
-          }
-        this.woods.push({ spots, meshes: [null, null, null], mid: [(sx + 0.5) * BLOCK, (sz + 0.5) * BLOCK], stale: false });
-      }
+    const blocks = SECTOR_DEFS.flatMap((_, s) => {
+      const x = (s % SECTORS) * SECTOR, z = Math.floor(s / SECTORS) * SECTOR;
+      return isOuter(s) ? [[x, z, SECTOR]] : [[x, z, BLOCK], [x + BLOCK, z, BLOCK], [x, z + BLOCK, BLOCK], [x + BLOCK, z + BLOCK, BLOCK]];
+    });
+    for (const [x0, z0, size] of blocks) {
+      const spots: number[][] = [[], [], []];
+      for (let z = z0; z < z0 + size; z++)
+        for (let x = x0; x < x0 + size; x++) {
+          const i = idx(x, z), t = sim.terrain[i];
+          if (t !== T.Forest && (t !== T.Grass || hash01(i + 99) >= 0.03)) continue;
+          const pick = hash01(i * 3), kind = pick < 0.5 ? 0 : pick < 0.88 ? 1 : 2;
+          spots[kind].push(i);
+          // Woods are thicker than one tree a tile.
+          if (t === T.Forest && hash01(i * 13) < 0.45) spots[kind].push(i + TILES);
+        }
+      // In no particular order, so that leaving out the last of them thins a wood evenly.
+      for (const list of spots) list.sort((a, b) => hash01(a * 7) - hash01(b * 7));
+      this.woods.push({ spots, meshes: [null, null, null], mid: [x0 + size / 2, z0 + size / 2], half: size / 2, full: [0, 0, 0], stale: false });
+    }
   }
 
   /** Clears trees for whatever has been built, and lets them back where it is gone. Only blocks that changed are redone. */
@@ -603,7 +613,9 @@ export class Buildings {
         // The plain shape is enough for shadows, and for woods in the distance.
         m.onBeforeShadow = () => geo.setDrawRange(full, Infinity);
         m.onBeforeRender = () => {
-          const off = Math.hypot(Math.max(0, Math.abs(w.mid[0] - this.eyeX) - 12), Math.max(0, Math.abs(w.mid[1] - this.eyeZ) - 12));
+          const off = Math.hypot(Math.max(0, Math.abs(w.mid[0] - this.eyeX) - w.half), Math.max(0, Math.abs(w.mid[1] - this.eyeZ) - w.half));
+          // Far off, woods thin out little by little.
+          m!.count = Math.ceil(w.full[k] * this.thick * Math.min(1, Math.max(0.4, 1.3 - off / 80)));
           if (off < this.detail) geo.setDrawRange(0, full); else geo.setDrawRange(full, Infinity);
         };
         m.castShadow = m.receiveShadow = true;
@@ -620,6 +632,7 @@ export class Buildings {
         else this.tint.setRGB(v * (0.9 + warm * 0.3), v, v * (0.8 + warm * 0.2));
         m.setColorAt(n++, this.tint);
       }
+      w.full[k] = n;
       m.count = n;
       m.visible = n > 0;
       if (!n) return;
@@ -628,6 +641,8 @@ export class Buildings {
     });
   }
   private detail = 0;
+  /** The share of trees drawn. */
+  private thick = 1;
   private eyeX = 0;
   private eyeZ = 0;
   private shapes: THREE.BufferGeometry[] = [];
@@ -660,8 +675,9 @@ export class Buildings {
     return Math.max(0.3, ...parts.map(top));
   }
 
-  /** Woods within `detail` tiles of the view's centre are drawn in full, the rest as plain shapes. */
-  setFar(x: number, z: number, detail: number) {
+  /** Woods within `detail` tiles of the view's centre are drawn in full, the rest as plain shapes. `thick` is the share of all trees to draw. */
+  setFar(x: number, z: number, detail: number, thick: number) {
+    this.thick = thick;
     this.eyeX = x;
     this.eyeZ = z;
     this.detail = detail;
@@ -675,8 +691,8 @@ export class Buildings {
 
   /** Parts that move every frame: blades and gun heads. */
   animate(time: number, show: boolean) {
-    const blades = this.batches.blades, saw = this.batches.saw, gun = this.batches.gunhead, mortar = this.batches.mortarhead;
-    blades.begin(); saw.begin(); gun.begin(); mortar.begin();
+    const blades = this.batches.blades, saw = this.batches.saw, guns = GUN_HEADS.map((h) => this.batches[h]), mortars = MORTAR_HEADS.map((h) => this.batches[h]);
+    for (const b of [blades, saw, ...guns, ...mortars]) b.begin();
     if (show)
       for (const s of this.sim.structs) {
         if (!s) continue;
@@ -689,9 +705,9 @@ export class Buildings {
         } else if (s.kind === 'sawmill') {
           mat4.makeRotationZ(s.power > 0 ? -time * 9 : 0).setPosition(x + 1.16, 0.36, z + 1.06);
           saw.add(mat4, this.white, 0);
-        } else if (s.kind === 'gun') gun.add(place(x - Math.sin(s.aim) * kick * 0.14, 0.01, z - Math.cos(s.aim) * kick * 0.14, s.aim), this.tint, (s.power > 0 ? 1 : 0) + this.wounds(s) * 10);
-        else if (s.kind === 'mortar') mortar.add(place(x - Math.sin(s.aim) * kick * 0.1, 0.01 - kick * 0.2, z - Math.cos(s.aim) * kick * 0.1, s.aim), this.tint, this.wounds(s) * 10);
+        } else if (s.kind === 'gun') guns[s.form].add(place(x - Math.sin(s.aim) * kick * 0.14, 0.01, z - Math.cos(s.aim) * kick * 0.14, s.aim), this.tint, (s.power > 0 ? 1 : 0) + this.wounds(s) * 10);
+        else if (s.kind === 'mortar') mortars[s.form].add(place(x - Math.sin(s.aim) * kick * 0.1, 0.01 - kick * 0.2, z - Math.cos(s.aim) * kick * 0.1, s.aim), this.tint, this.wounds(s) * 10);
       }
-    blades.end(this.seen); saw.end(this.seen); gun.end(this.seen); mortar.end(this.seen);
+    for (const b of [blades, saw, ...guns, ...mortars]) b.end(this.seen);
   }
 }

@@ -7,6 +7,7 @@ import {
   WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
   siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, PRONG_EVERY, type Omen,
   RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
+  CAMP_AT, FIRST_SECTORS, LAIR, PERK_SITE, RIM, SECTOR, isOuter, ACID, BATTERY, BROOD, BURN, FLAK, FORMS, FORM_FROM, type Form, GREAT, MEND_HORDE, OMEN_RARE, RARE, RARE_ROOM, SKY, SPIT, SQUAD, STUN, WATCH,
 } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
@@ -28,14 +29,23 @@ export interface Struct {
   power: number; // 0..1
   cool: number;
   aim: number;
-  ammo: number; // 0..1
+  ammo: number; // 0..1, or how full a battery is
+  form: number; // 0 as built, or 1 or 2 for the refits in FORMS
 }
 
+/** One of the militia, out in the streets for as long as a siege lasts. */
+export interface Trooper { x: number; z: number; px: number; pz: number; hp: number; home: number; aim: number; cool: number; look: number; tx: number; tz: number }
+
 export type SimEvent =
-  | { k: 'shot'; x: number; z: number; tx: number; tz: number }
-  | { k: 'arc'; pts: number[] }
+  | { k: 'shot'; x: number; z: number; tx: number; tz: number; air?: boolean; form?: number }
+  | { k: 'arc'; pts: number[]; air?: boolean[]; form?: number }
   | { k: 'shell'; x: number; z: number; tx: number; tz: number; time: number }
-  | { k: 'boom'; x: number; z: number }
+  | { k: 'boom'; x: number; z: number; big?: boolean }
+  | { k: 'burn'; x: number; z: number; time: number }
+  | { k: 'spit'; x: number; z: number; tx: number; tz: number }
+  | { k: 'mend'; x: number; z: number }
+  | { k: 'rifle'; x: number; z: number; tx: number; tz: number; air: boolean }
+  | { k: 'fall'; x: number; z: number }
   | { k: 'die'; x: number; z: number; breed: Breed }
   | { k: 'lost'; kind: Kind; x: number; z: number; size: number }
   | { k: 'focus'; x: number; z: number }
@@ -71,7 +81,7 @@ export type Weapon = 'gun' | 'arc' | 'mortar';
 
 export type Tool =
   | 'road' | 'avenue' | 'depot' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
-  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | SiteKind | 'foundry' | 'warehouse' | 'stonewall' | ServiceKind;
+  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | SiteKind | 'foundry' | 'warehouse' | 'stonewall' | ServiceKind | 'watch' | 'battery' | 'barracks';
 
 export interface Plan {
   tool: Tool;
@@ -82,10 +92,10 @@ export interface Plan {
   why: string; // reason nothing (or not everything) can be placed
 }
 
-interface Lost { kind: Kind; x: number; z: number; level?: number }
+interface Lost { kind: Kind; x: number; z: number; level?: number; form?: number }
 
 /** A building as it stood before it was razed. Health is a share of full. */
-interface Razed { kind: Kind; x: number; z: number; level: number; hp: number; ammo: number }
+interface Razed { kind: Kind; x: number; z: number; level: number; hp: number; ammo: number; form: number }
 
 /** Everything is recorded by tile, because a building put back gets a new id. */
 interface UndoStep {
@@ -96,6 +106,7 @@ interface UndoStep {
   stone?: number;
   built: { kind: Kind; x: number; z: number; cost: number }[];
   raised: [number, number][]; // towers improved, by tile
+  formed?: [number, number]; // a tower refitted, and what it was
   roads: [number, number][];
   zones: [number, number][];
   gates: number[]; // walls that became gates
@@ -104,13 +115,15 @@ interface UndoStep {
 
 export interface SaveData {
   v: 1;
+  /** Tiles along each edge of the map. Missing in saves from before the outer ring. */
+  size?: number;
   seed: number;
   rng: number;
   time: number;
   money: number;
   roads: number[];
   zones: [number, number][];
-  structs: [Kind, number, number, number, number, number?][]; // kind, x, z, level, health, ammo
+  structs: [Kind, number, number, number, number, number?, number?][]; // kind, x, z, level, health, ammo, form
   owners: number[];
   hive: Hive;
   siege: number;
@@ -166,7 +179,7 @@ const NO_LAND: Record<SiteKind, string> = {
   mine: 'There is no ore in reach here', farm: 'There is no fertile ground in reach here',
 };
 /** What may be built at a mining camp. It is a place of work, not a town. */
-const CAMP_TOOLS = new Set<Tool | Kind>(['road', 'avenue', 'wall', 'stonewall', 'gate', 'clear', 'turbine', 'depot', 'warehouse', 'sawmill', 'quarry', 'mine', 'farm', 'gun', 'arc', 'mortar']);
+const CAMP_TOOLS = new Set<Tool | Kind>(['road', 'avenue', 'wall', 'stonewall', 'gate', 'clear', 'turbine', 'depot', 'warehouse', 'sawmill', 'quarry', 'mine', 'farm', 'gun', 'arc', 'mortar', 'watch', 'battery', 'barracks']);
 export const isSite = (k: Kind): k is SiteKind => k in SITES;
 
 export class Sim {
@@ -253,8 +266,8 @@ export class Sim {
   crops = 0;
   /** Ore seams and fertile ground. */
   soil = new Uint8Array(TILES);
-  /** The sector with the mining camp in it, or -1. */
-  camp = -1;
+  /** The sectors with a mining camp in them. */
+  camps = new Set<number>();
   /** Tiles that farms have under the plough. */
   fields = new Set<number>();
   /** Materials a day that are reaching a store. */
@@ -282,10 +295,25 @@ export class Sim {
   private head = new Int32Array(TILES).fill(-1);
   private link = new Int32Array(MAX_CREATURES);
   crowd = new Uint16Array(TILES);
-  private shells: { x: number; z: number; t: number; damage: number }[] = [];
+  private shells: { x: number; z: number; t: number; damage: number; form: number }[] = [];
+  /** Ground that a fire mortar has set alight. */
+  private fires: { x: number; z: number; until: number; damage: number }[] = [];
+  private lastBurn = 0;
+  private prey = new Int32Array(MAX_CREATURES); // building a winged one is after, by id
+  private busyUntil = new Float32Array(MAX_CREATURES); // when a spitter or mender may act again
+  private mended = new Float32Array(MAX_CREATURES); // when a mender last saw to it
+  private stunned = new Float32Array(MAX_CREATURES); // slowed until this time
+  /** The militia, and which of them stands on each tile, counted from 1. */
+  troops: Trooper[] = [];
+  private posts = new Int16Array(TILES);
+  /** Share of each kind in RARE in the horde under way. */
+  private rares: number[] = [];
+  /** Power that batteries are lending to each road network. */
+  private lent: number[] = [];
 
   ground = new FlowField();
   climbing = new FlowField();
+  private climbPlan: (() => void) | null = null;
   private flowDirty = true;
   private flowAge = 0;
   private wiringDirty = true;
@@ -348,10 +376,10 @@ export class Sim {
     const id = this.structs.length;
     const max = this.maxHp(kind, level);
     const s: Struct = {
-      id, kind, x, z, size: def.size, hp: max, max, level, net: -1, power: 0, cool: 0, aim: hash01(id) * 6.28, ammo: 1,
+      id, kind, x, z, size: def.size, hp: max, max, level, net: -1, power: 0, cool: 0, aim: hash01(id) * 6.28, ammo: kind === 'battery' ? 0 : 1, form: 0,
     };
     this.structs.push(s);
-    if (kind === 'camp') this.camp = sectorAt(x, z);
+    if (kind === 'camp') this.camps.add(sectorAt(x, z));
     for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(x + dx, z + dz)] = id + 1;
     this.touch();
     return s;
@@ -379,7 +407,7 @@ export class Sim {
   }
 
   private removeStruct(s: Struct) {
-    if (s.kind === 'camp') this.camp = -1;
+    if (s.kind === 'camp') this.camps.delete(sectorAt(s.x, s.z));
     for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(s.x + dx, s.z + dz)] = 0;
     this.structs[s.id] = null;
     this.touch();
@@ -553,13 +581,13 @@ export class Sim {
   /** What a site brings to the stores in a day, or earns if it is a farm, with its power and the length and state of the road there. */
   brings(s: Struct): number { return isSite(s.kind) && this.held(sectorAt(s.x, s.z)) ? SITES[s.kind].perDay * this.siteOf(s) * s.power * this.traffic.haulRate(this, s) * this.perk(s.kind, s.x, s.z) : 0; }
 
-  /** Whether the city or its camp still holds a sector. Sites left behind in one that is lost stand idle. */
-  private held(s: number) { return this.owners[s] === Owner.City || s === this.camp; }
+  /** Whether the city or a camp of its own still holds a sector. Sites left behind in one that is lost stand idle. */
+  private held(s: number) { return this.owners[s] === Owner.City || this.camps.has(s); }
 
   /** How much better a site does for being in the right sector. */
   perk(kind: SiteKind, x: number, z: number): number {
     const { perk } = SECTOR_DEFS[sectorAt(x, z)];
-    return (perk === 'ore' && kind === 'mine') || (perk === 'farm' && kind === 'farm') ? PERK_YIELD : 1;
+    return perk === PERK_SITE[kind] ? (isOuter(sectorAt(x, z)) ? PERK_YIELD.far : PERK_YIELD.near) : 1;
   }
 
   /** Most of each material that the city can keep. */
@@ -620,8 +648,8 @@ export class Sim {
       const [hx, hz] = sectorCentre(s);
       return Math.hypot(x + 0.5 - hx, z + 0.5 - hz) < HEART_ROOM ? 'Too close to the heart' : '';
     }
-    if (s === this.camp && this.owners[s] !== Owner.City) return CAMP_TOOLS.has(what) ? '' : 'A mining camp has room for sites, towers, walls, wind turbines and stores, but not for a town';
-    if (this.owners[s] !== Owner.City) return this.siege >= CAMP_FROM && this.siege < BREAKOUT && this.camp < 0 && sectorsTouch(s, HOME_SECTOR) ? `Set up a mining camp in ${SECTOR_DEFS[s].name} before building there` : this.siege < BREAKOUT && !this.won ? `The city cannot spread until it has survived siege ${BREAKOUT}` : `Claim ${SECTOR_DEFS[s].name} before building there`;
+    if (this.camps.has(s) && this.owners[s] !== Owner.City) return CAMP_TOOLS.has(what) ? '' : 'A mining camp has room for sites, towers, walls, wind turbines and stores, but not for a town';
+    if (this.owners[s] !== Owner.City) return this.siege < BREAKOUT && this.campRoom > 0 && this.nextDoor(s) ? `Set up a mining camp in ${SECTOR_DEFS[s].name} before building there` : this.siege < BREAKOUT && !this.won ? `The city cannot spread until it has survived siege ${BREAKOUT}` : `Claim ${SECTOR_DEFS[s].name} before building there`;
     return '';
   }
 
@@ -640,7 +668,7 @@ export class Sim {
       if (this.road[i] !== k) { u.roads.push([i, this.road[i]]); this.road[i] = k; }
     };
     const raze = (s: Struct) => {
-      u.razed.push({ kind: s.kind, x: s.x, z: s.z, level: s.level, hp: s.hp / s.max, ammo: s.ammo });
+      u.razed.push({ kind: s.kind, x: s.x, z: s.z, level: s.level, hp: s.hp / s.max, ammo: s.ammo, form: s.form });
       this.removeStruct(s);
     };
     const razeZoned = (x: number, z: number) => {
@@ -734,6 +762,11 @@ export class Sim {
       if (s && s.level > level) this.setLevel(s, level);
       else back -= u.cost / u.raised.length;
     }
+    if (u.formed) {
+      const s = this.structAt(u.formed[0] % N, (u.formed[0] / N) | 0);
+      if (s) s.form = u.formed[1];
+      else back = 0;
+    }
     for (const i of u.gates) {
       const s = this.structAt(i % N, (i / N) | 0);
       if (s?.kind === 'gate') this.swapBarrier(s, 'wall');
@@ -749,6 +782,7 @@ export class Sim {
       const s = this.addStruct(r.kind, r.x, r.z, r.level);
       s.hp = s.max * r.hp;
       s.ammo = r.ammo;
+      s.form = r.form;
     }
     // Materials come back in the same share as the money.
     const kept = spent > 0 ? Math.max(0, Math.min(1, back / spent)) : 1;
@@ -762,20 +796,21 @@ export class Sim {
   }
 
   /** Everything spent on a building of this level, upgrades included. */
-  private spent(kind: Kind, level: number, share = 1): number {
+  private spent(kind: Kind, level: number, share = 1, form = 0): number {
     let n = isBarrier(kind) && level > 1 ? (kind === 'gate' ? STONE_WALL.gate : STONE_WALL.cost) : KINDS[kind].cost;
     if (isWeapon(kind)) for (let l = 1; l < level; l++) n += this.upgradeCost(kind, l);
+    if (form && isWeapon(kind)) n += FORMS[kind][form - 1].cost;
     // A wreck leaves its footings, so towers, sites and services are cheap to put right.
-    return isWeapon(kind) || isSite(kind) || isService(kind) || kind === 'foundry' ? n * share : n;
+    return isWeapon(kind) || isSite(kind) || isService(kind) || kind === 'foundry' || kind === 'watch' || kind === 'battery' || kind === 'barracks' ? n * share : n;
   }
 
   /** What clearing a building pays: half of everything spent on it, less for damage. */
   refund(s: Struct): number {
-    return Math.round(this.spent(s.kind, s.level) * 0.5 * (s.hp / s.max));
+    return Math.round(this.spent(s.kind, s.level, 1, s.form) * 0.5 * (s.hp / s.max));
   }
 
   claimCost(s: number) {
-    return KINDS.outpost.cost * (this.owners[s] === Owner.Hive ? 2 : 1) - (s === this.camp ? KINDS.camp.cost : 0);
+    return KINDS.outpost.cost * (this.owners[s] === Owner.Hive ? 2 : 1) - (this.camps.has(s) ? KINDS.camp.cost : 0);
   }
 
   /** Outposts the city may still found. */
@@ -817,17 +852,27 @@ export class Sim {
     this.addStruct('outpost', x - 1, z - 1);
     this.undoSteps = [];
     this.refresh();
-    this.say(burned ? `The blight in ${SECTOR_DEFS[s].name} has been burned out.` : `${SECTOR_DEFS[s].name} is yours. Run a road to it.`, 'good');
+    if (s === LAIR.sector && !this.feats.has('lair')) {
+      this.feats.add('lair');
+      this.money += LAIR.pay;
+      this.say(`The old lair is ash. Its hoard is worth $${LAIR.pay.toLocaleString('en')}.`, 'good');
+    } else this.say(burned ? `The blight in ${SECTOR_DEFS[s].name} has been burned out.` : `${SECTOR_DEFS[s].name} is yours. Run a road to it.`, 'good');
     return '';
   }
+
+  /** How many more camps the city may run. */
+  get campRoom(): number { return CAMP_AT.filter((n) => this.siege >= n).length - this.camps.size; }
+
+  /** Whether a sector borders the city's land or one of its camps. */
+  nextDoor(s: number): boolean { return this.owners.some((_, k) => this.held(k) && sectorsTouch(k, s)); }
 
   /** Why a mining camp cannot go in a sector now, or ''. */
   campProblem(s: number): string {
     if (this.held(s)) return 'Already yours';
     if (this.owners[s] === Owner.Hive) return 'The hive holds it';
     if (this.siege < CAMP_FROM) return `A mining camp can go here after siege ${CAMP_FROM}`;
-    if (this.camp >= 0) return `Your camp is in ${SECTOR_DEFS[this.camp].name}, and you can only run one`;
-    if (!this.owners.some((o, k) => o === Owner.City && sectorsTouch(k, s))) return 'Too far away for a camp';
+    if (!this.nextDoor(s)) return 'Too far away for a camp. Start with a sector beside your own';
+    if (this.campRoom <= 0) { const next = CAMP_AT.find((n) => n > this.siege); return next && next < BREAKOUT ? `Your next camp can go up after siege ${next}` : 'You are running as many camps as you can'; }
     if (this.attacking) return 'Settlers will not leave during an attack';
     const { cost } = this.campPlan(s);
     return this.money < cost ? `Needs $${cost.toLocaleString('en')}` : '';
@@ -862,7 +907,7 @@ export class Sim {
         }
         for (let d = 0; d < 4; d++) {
           const nx = x + DX[d], nz = z + DZ[d], j = nz * N + nx;
-          if (!inside(nx, nz) || this.at[j] || this.terrain[j] === T.Mountain || !(this.owners[sectorAt(nx, nz)] === Owner.City || sectorAt(nx, nz) === s)) continue;
+          if (!inside(nx, nz) || this.at[j] || this.terrain[j] === T.Mountain || !(this.held(sectorAt(nx, nz)) || sectorAt(nx, nz) === s)) continue;
           const wet = this.terrain[j] === T.Water || this.terrain[j] === T.Ford;
           push(j * 4 + d, cost + (this.road[j] ? 1 : wet ? BRIDGE_COST : ROAD_COST) + (this.zone[j] ? 40 : 0) + (d === (state & 3) ? 0 : 6), state);
         }
@@ -925,6 +970,31 @@ export class Sim {
     return '';
   }
 
+  /** Why a tower cannot be refitted, or ''. */
+  formProblem(s: Struct, form: number): string {
+    if (!isWeapon(s.kind)) return 'Only towers can be refitted';
+    if (s.level < FORM_FROM) return `Opens at level ${FORM_FROM}`;
+    if (s.form === form) return 'It is one already';
+    const { cost } = FORMS[s.kind][form - 1];
+    return this.money < cost ? `Needs $${cost}` : '';
+  }
+
+  /** Refits a tower as the first or second kind on offer. It can be changed again, at the full price. */
+  refit(s: Struct, form: number): string {
+    const no = this.formProblem(s, form);
+    if (no || !isWeapon(s.kind)) return no;
+    const { cost, name } = FORMS[s.kind][form - 1];
+    this.money -= cost;
+    this.remember({ what: `${name.toLowerCase()} refit`, cost, built: [], raised: [], formed: [idx(s.x, s.z), s.form], roads: [], zones: [], gates: [], razed: [] });
+    s.form = form;
+    this.touch();
+    this.refresh();
+    return '';
+  }
+
+  /** What a refit changes about a tower, or null for a plain one. */
+  form(s: Struct): Form | null { return s.form && isWeapon(s.kind) ? FORMS[s.kind][s.form - 1] : null; }
+
   /** Improves a tower and every other like it, as far as the money goes, as one thing to undo. Returns how many. */
   improveAll(s: Struct): number {
     const { kind, level } = s, before = this.undoSteps, raised: [number, number][] = [];
@@ -946,7 +1016,7 @@ export class Sim {
   range(s: Struct): number {
     if (!isWeapon(s.kind)) return 0;
     const step = s.kind === 'mortar' ? 2 : 1;
-    return (WEAPONS[s.kind].range + (s.level - 1) * TOWER_UP.range * step) * (this.techs.has('optics') ? 1.15 : 1);
+    return (WEAPONS[s.kind].range + (this.form(s)?.range ?? 0) + (s.level - 1) * TOWER_UP.range * step) * (this.techs.has('optics') ? 1.15 : 1) * (this.cover[idx(s.x, s.z)] & 16 ? WATCH.range : 1);
   }
 
   /** How much harder guns and mortars hit with shells from the foundries. */
@@ -1090,17 +1160,17 @@ export class Sim {
   private hitHeart(s: Struct): boolean {
     if (!this.hive.open || this.won || !isWeapon(s.kind) || !this.reachesHeart(s)) return false;
     const [hx, hz] = sectorCentre(HIVE_SECTOR), x = s.x + 0.5, z = s.z + 0.5, d = Math.hypot(hx - x, hz - z);
-    const w = WEAPONS[s.kind], tx = hx - ((hx - x) / d) * 1.6, tz = hz - ((hz - z) / d) * 1.6;
-    this.reload(s, w.cooldown);
+    const w = WEAPONS[s.kind], form = this.form(s), tx = hx - ((hx - x) / d) * 1.6, tz = hz - ((hz - z) / d) * 1.6;
+    this.reload(s, w.cooldown * (form?.cooldown ?? 1));
     s.aim = Math.atan2(hx - x, hz - z);
     if (s.kind === 'gun') this.emit({ k: 'shot', x, z, tx, tz });
     else if (s.kind === 'arc') this.emit({ k: 'arc', pts: [x, z, tx, tz] });
     else {
-      this.shells.push({ x: tx, z: tz, t: WEAPONS.mortar.flight, damage: 0 });
+      this.shells.push({ x: tx, z: tz, t: WEAPONS.mortar.flight, damage: 0, form: 0 });
       this.emit({ k: 'shell', x, z, tx, tz, time: WEAPONS.mortar.flight });
     }
     if (s.kind !== 'arc') s.ammo = Math.max(0, s.ammo - 1 / this.magazine(s.kind));
-    this.hive.heart -= w.damage * (1 + (s.level - 1) * TOWER_UP.damage) * (s.kind === 'arc' ? 1 : this.shot) * HEART_HIT[s.kind] * (this.attacking ? HEART_GUARD : 1);
+    this.hive.heart -= w.damage * (form?.damage ?? 1) * (1 + (s.level - 1) * TOWER_UP.damage) * (s.kind === 'arc' ? 1 : this.shot) * HEART_HIT[s.kind] * (this.attacking ? HEART_GUARD : 1);
     if (this.hive.heart <= 0) this.breakHeart();
     return true;
   }
@@ -1140,7 +1210,7 @@ export class Sim {
       const i = idx(l.x, l.z);
       if (seen.has(i) || !this.canRebuild(l)) continue;
       seen.add(i);
-      n += this.mend(this.spent(l.kind, l.level ?? 1, REBUILD), spare).cash;
+      n += this.mend(this.spent(l.kind, l.level ?? 1, REBUILD, l.form), spare).cash;
     }
     return n;
   }
@@ -1163,7 +1233,7 @@ export class Sim {
     for (const l of this.lost) {
       const def = KINDS[l.kind], level = l.level ?? 1;
       if (!this.canRebuild(l)) continue;
-      const { cash, loads } = this.mend(this.spent(l.kind, level, REBUILD), spare);
+      const { cash, loads } = this.mend(this.spent(l.kind, level, REBUILD, l.form), spare);
       if (this.money < cash) { left.push(l); spare[0] += loads[0]; spare[1] += loads[1]; continue; }
       for (let dz = 0; dz < def.size; dz++)
         for (let dx = 0; dx < def.size; dx++) {
@@ -1174,7 +1244,7 @@ export class Sim {
       this.money -= cash;
       this.timber -= loads[0];
       this.stone -= loads[1];
-      this.addStruct(l.kind === 'gate' && !this.road[idx(l.x, l.z)] ? 'wall' : l.kind, l.x, l.z, level);
+      this.addStruct(l.kind === 'gate' && !this.road[idx(l.x, l.z)] ? 'wall' : l.kind, l.x, l.z, level).form = l.form ?? 0;
       done++;
     }
     this.lost = left;
@@ -1232,6 +1302,11 @@ export class Sim {
       else zones[s.net] += use;
     }
     this.spare = Array.from(supply, (n, i) => (n > 0 ? n - towers[i] - sites[i] - zones[i] : -Infinity));
+    // Batteries make up what towers are short of, and nothing else.
+    this.lent = Array.from(supply, () => 0);
+    const ready = new Float32Array(nets);
+    for (const s of this.structs) if (s?.kind === 'battery' && s.net >= 0 && s.ammo > 0) ready[s.net] += BATTERY.power;
+    for (let n = 0; n < nets; n++) supply[n] += this.lent[n] = Math.min(ready[n], Math.max(0, towers[n] - supply[n]));
     for (const s of this.structs) {
       if (!s) continue;
       const before = s.power;
@@ -1248,15 +1323,25 @@ export class Sim {
     }
   }
 
+  /** Once a second: batteries that lent power run down, and the rest fill from whatever is spare. */
+  private charge() {
+    const on = this.structs.filter((s): s is Struct => s?.kind === 'battery' && s.net >= 0), full = BATTERY.power * BATTERY.time;
+    for (const s of on) {
+      const lent = this.lent[s.net] ?? 0, mates = on.filter((o) => o.net === s.net && (lent ? o.ammo > 0 : o.ammo < 1)).length;
+      if (lent) s.ammo = Math.max(0, s.ammo - lent / mates / full);
+      else if (s.ammo < 1 && this.spare[s.net] > 0) s.ammo = Math.min(1, s.ammo + Math.min(BATTERY.power, this.spare[s.net] / mates) / full);
+    }
+  }
+
   output(s: Struct): number {
     const base = KINDS[s.kind].supply ?? 0;
-    return s.kind === 'turbine' ? base * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'wind' ? 2 : 1) * (this.techs.has('turbines') ? 1.6 : 1) * (this.charters.has('grids') ? CHARTER.grids : 1) : base;
+    return s.kind === 'turbine' ? base * (SECTOR_DEFS[sectorAt(s.x, s.z)].perk === 'wind' ? (isOuter(sectorAt(s.x, s.z)) ? 3 : 2) : 1) * (this.techs.has('turbines') ? 1.6 : 1) * (this.charters.has('grids') ? CHARTER.grids : 1) : base;
   }
 
   usage(s: Struct): number {
     if (isZoned(s.kind)) return ZONE_POWER[s.level] * (this.policies.rationing ? 0.6 : 1);
     const base = KINDS[s.kind].power ?? 0;
-    return isWeapon(s.kind) ? base * (1 + (s.level - 1) * TOWER_UP.power) * (this.techs.has('grid') ? 0.6 : 1) : base;
+    return isWeapon(s.kind) ? base * (1 + (s.level - 1) * TOWER_UP.power) * (this.form(s)?.power ?? 1) * (this.techs.has('grid') ? 0.6 : 1) : base;
   }
 
   residents(s: Struct): number {
@@ -1275,15 +1360,15 @@ export class Sim {
   private spread() {
     this.cover.fill(0);
     for (const s of this.structs) {
-      if (!s || !(isService(s.kind) || s.kind === 'farm') || s.power <= 0.5) continue;
-      const bit = s.kind === 'park' ? 1 : s.kind === 'fire' ? 2 : s.kind === 'clinic' ? 4 : s.kind === 'farm' ? 8 : 0;
+      if (!s || !(isService(s.kind) || s.kind === 'farm' || s.kind === 'watch') || s.power <= 0.5) continue;
+      const bit = s.kind === 'park' ? 1 : s.kind === 'fire' ? 2 : s.kind === 'clinic' ? 4 : s.kind === 'farm' ? 8 : s.kind === 'watch' ? 16 : 0;
       if (bit) for (const i of this.around(s.kind, s.x, s.z)) this.cover[i] |= bit;
     }
   }
 
   /** Every tile that a service placed here would reach. */
-  *around(kind: ServiceKind | 'farm', x: number, z: number): Generator<number> {
-    const r = kind === 'farm' ? FARM.radius : SERVICES[kind].radius, half = KINDS[kind].size / 2, cx = x + half, cz = z + half;
+  *around(kind: ServiceKind | 'farm' | 'watch', x: number, z: number): Generator<number> {
+    const r = kind === 'farm' ? FARM.radius : kind === 'watch' ? WATCH.radius : SERVICES[kind].radius, half = KINDS[kind].size / 2, cx = x + half, cz = z + half;
     if (!r) return;
     for (let tz = Math.floor(cz - r); tz <= cz + r; tz++)
       for (let tx = Math.floor(cx - r); tx <= cx + r; tx++) if (inside(tx, tz) && Math.hypot(tx + 0.5 - cx, tz + 0.5 - cz) <= r) yield idx(tx, tz);
@@ -1442,18 +1527,28 @@ export class Sim {
   /** How many creatures the next siege will bring, given how much waste the city makes. */
   get nextSize() {
     const full = Math.min(MAX_CREATURES - 200, siegeBase(this.siege + 1) * (1 + this.wasteShare));
-    const size = full * (1 - this.gorged) * (this.omen?.size ?? 1) * (1 - HEART_LOSS * (HIVE_HEARTS - this.hive.hearts));
+    const size = full * (1 - this.gorged) * (this.omen?.size ?? 1) * (1 - HEART_LOSS * (HIVE_HEARTS - this.hive.hearts)) * (1 - RARE_ROOM * RARE.filter((r) => r.from <= this.siege + 1).length);
     return Math.round(Math.min(MAX_CREATURES - 200, size * (this.rage ? HEART_RAGE : 1)));
   }
 
-  /** What is special about the next siege, or the one under way. Each run of four uses every kind once, in an order set by the seed. */
+  /** What is special about the next siege, or the one under way. Each run of them uses every kind once, in an order set by the seed. */
   get omen(): Omen | null {
     const n = this.siege + 1, late = n % BIG_EVERY === 3;
     if ((this.attacking ? this.raging : this.rage) || this.won || n < OMEN_FROM || (!late && n % BIG_EVERY !== 1)) return null;
-    const slot = (Math.floor(n / BIG_EVERY) - 1) * 2 + +late, round = slot >> 2;
-    const order = OMENS.map((o, i) => ({ o, at: hash01(this.seed * 101 + round * 17 + i) })).sort((a, b) => a.at - b.at);
-    return order[slot % OMENS.length].o;
+    const slot = (Math.floor(n / BIG_EVERY) - 1) * 2 + +late, pool = n < OMEN_RARE ? OMENS.slice(0, 4) : OMENS, round = Math.floor(slot / pool.length);
+    const order = pool.map((o, i) => ({ o, at: hash01(this.seed * 101 + round * 17 + i) })).sort((a, b) => a.at - b.at);
+    return order[slot % pool.length].o;
   }
+
+  /** Share of the next horde, or the one under way, that each kind in RARE makes up. */
+  get rareShares(): number[] {
+    const n = this.siege + 1, omen = this.omen?.id;
+    return RARE.map((r) => r.breed === Breed.Winged && omen === 'sky' ? SKY : r.breed === Breed.Spitter && omen === 'acid' ? ACID
+      : n < r.from ? 0 : Math.min(r.most, r.share + (n - r.from) * r.grow));
+  }
+
+  /** A working watchtower counts the special kinds before they set out. */
+  get scouting(): boolean { return this.structs.some((s) => s?.kind === 'watch' && s.power > 0.5); }
 
   /** Name of the next siege, or the one under way. '' when it is an ordinary one. */
   get nextName(): string {
@@ -1472,12 +1567,13 @@ export class Sim {
     return this.attacking || this.won ? 0 : Math.round(Math.max(0, this.income) * Math.max(0, this.nextSiege - this.time) / DAY);
   }
 
-  /** Where the second part of a two-pronged siege comes in: a walkable tile on the west or south edge, or -1. */
+  /** Where the second part of a two-pronged siege comes in: a walkable tile well out to the west or south, or -1. */
   private flank(): number {
     const west = hash01(this.seed * 13 + this.siege) < 0.5;
     for (const w of [west, !west])
       for (let k = 0; k < N - 1; k++) {
-        const c = N / 2 + (k & 1 ? -((k + 1) >> 1) : k >> 1), t = w ? idx(2, c) : idx(c, N - 3);
+        // As far out as the hive is, wherever the map ends.
+        const c = N / 2 + (k & 1 ? -((k + 1) >> 1) : k >> 1), t = w ? idx(RIM * SECTOR + 2, c) : idx(c, N - RIM * SECTOR - 3);
         if (this.ground.dist[t] < UNREACHED && !this.at[t]) return t;
       }
     return -1;
@@ -1517,7 +1613,15 @@ export class Sim {
     const enter = new Uint16Array(TILES), climb = new Uint16Array(TILES);
     const solid = new Uint8Array(TILES), climbSolid = new Uint8Array(TILES);
     const goals = new Map<number, number>();
-    for (let i = 0; i < TILES; i++) {
+    // The wild edges of the map cost nothing until somebody holds land there.
+    let x0 = RIM * SECTOR, z0 = x0, x1 = N - x0, z1 = N - z0;
+    this.owners.forEach((o, s) => {
+      if (o === Owner.None && !this.camps.has(s)) return;
+      const [cx, cz] = sectorCentre(s), half = SECTOR / 2;
+      x0 = Math.min(x0, cx - half); x1 = Math.max(x1, cx + half); z0 = Math.min(z0, cz - half); z1 = Math.max(z1, cz + half);
+    });
+    for (let z = z0; z < z1; z++) for (let x = x0; x < x1; x++) {
+      const i = z * N + x;
       const t = this.terrain[i];
       let c = this.road[i] === 2 ? PATH.avenue : this.road[i] ? PATH.road
         : t === T.Grass ? PATH.grass : t === T.Forest ? PATH.forest : t === T.Ford ? PATH.ford : 0;
@@ -1540,7 +1644,8 @@ export class Sim {
       climb[i] = cc;
     }
     this.ground.build(enter, solid, goals);
-    this.climbing.build(climb, climbSolid, goals);
+    // Only climbers need the second map, so it waits for the first of them to ask.
+    this.climbPlan = () => this.climbing.build(climb, climbSolid, goals);
   }
 
   private spawn(n: number, breaker = false) {
@@ -1561,10 +1666,40 @@ export class Sim {
       const b = breaker ? Breed.Breaker : roll < h.climb ? Breed.Climber
         : roll < h.climb + h.shell ? Breed.Shelled : roll < h.climb + h.shell + h.run ? Breed.Runner
         : roll < h.climb + h.shell + h.run + h.ground ? Breed.Grounded : Breed.Plain;
-      this.breed[i] = b;
-      this.chp[i] = CREATURE.hp * siegeHealth(this.siege) * BREEDS[b].hp;
-      this.cid[i] = this.nextCid++;
-      this.onWall[i] = this.walled[i] = 0;
+      this.hatch(i, breaker || !this.attacking ? b : this.rareBreed() ?? b);
+    }
+  }
+
+  /** Now and then one of the kinds that come whatever the city does. */
+  private rareBreed(): Breed | null {
+    if (!this.rares.some((n) => n)) return null;
+    let roll = this.rng.next();
+    for (let k = 0; k < RARE.length; k++) if ((roll -= this.rares[k]) < 0) return RARE[k].breed;
+    return null;
+  }
+
+  private hatch(i: number, b: Breed) {
+    this.breed[i] = b;
+    this.chp[i] = this.fullHealth(b);
+    this.cid[i] = this.nextCid++;
+    this.onWall[i] = this.walled[i] = 0;
+    this.prey[i] = -1;
+    this.busyUntil[i] = this.stunned[i] = this.mended[i] = 0;
+  }
+
+  private fullHealth(b: Breed) { return CREATURE.hp * siegeHealth(this.siege) * BREEDS[b].hp; }
+
+  /** A dying carrier lets go of its young. */
+  private burst(x: number, z: number) {
+    for (let k = 0; k < BROOD && this.count < MAX_CREATURES; k++) {
+      const i = this.count++, a = (k / BROOD) * Math.PI * 2, nx = x + Math.cos(a) * 0.3, nz = z + Math.sin(a) * 0.3;
+      const open = inside(nx | 0, nz | 0) && this.walkable(idx(nx | 0, nz | 0));
+      this.cx[i] = this.px[i] = open ? nx : x;
+      this.cz[i] = this.pz[i] = open ? nz : z;
+      this.vx[i] = Math.cos(a) * 3;
+      this.vz[i] = Math.sin(a) * 3;
+      this.hatch(i, Breed.Plain);
+      this.tally.sent++;
     }
   }
 
@@ -1578,6 +1713,7 @@ export class Sim {
     this.spawnLeft = size ?? this.nextSize;
     this.prong = omen?.id === 'prongs' ? this.flank() : -1;
     this.mix = this.breeding(omen);
+    this.rares = this.rareShares;
     this.attacking = true;
     this.raging = this.rage;
     this.rage = false;
@@ -1591,6 +1727,7 @@ export class Sim {
     const usual = Math.floor(this.spawnLeft / BREAKER_EVERY) * (this.siege + 1 === BREAKOUT ? LAST_STAND : 1), old = this.siege + 1 >= BREAKER_FROM;
     this.breakers = omen?.id === 'beasts' ? Math.max(old ? BEASTS : 2, usual * BEASTS) : old ? Math.max(+((this.siege + 1) % BIG_EVERY === 0), usual) : 0;
     this.report = null;
+    this.muster();
     this.say(`Siege ${this.siege + 1}${name ? `, ${name}` : ''}: ${this.spawnLeft.toLocaleString('en')} creatures are leaving the hive.`, 'bad');
   }
 
@@ -1640,6 +1777,8 @@ export class Sim {
   private endSiege(left = 0) {
     const name = this.nextName;
     this.attacking = false;
+    this.troops = [];
+    this.posts.fill(0);
     this.undoSteps = [];
     this.siege++;
     this.nextSiege = this.time + (this.rage ? HEART_PAUSE : gapDays(this.siege) * DAY);
@@ -1678,10 +1817,17 @@ export class Sim {
     this.gorged = this.siege < GORGE.after ? 0 : GORGE.most * Math.max(0, Math.min(1, (this.tally.lost - GORGE.from) / GORGE.per));
     if (beaten && !this.tally.lost) this.feats.add('clean');
     this.warn(this.tally.lost);
-    if (this.siege === CAMP_FROM && this.camp < 0) this.say('You can now run one mining camp in a neighbouring sector. Open the map and tap one.', 'good');
+    for (const r of RARE) if (this.siege + 1 === r.from && !this.won) this.say(`The hive has bred something new. ${r.name} come with the next siege. ${r.text}`, 'bad');
+    if (CAMP_AT.includes(this.siege) && this.campRoom > 0) this.say(`You can now run ${this.siege === CAMP_FROM ? 'a mining camp in a neighbouring sector' : 'another mining camp, beside your own land or the last one'}. Open the map and tap one.`, 'good');
     if (this.siege === BREAKOUT - 1) this.say('One more siege stands between you and the open map. The hive is sending twice the usual breakers to stop you.', 'bad');
     if (this.siege === BREAKOUT) this.say('You have broken out! Your first outpost can now be founded in a neighbouring sector.', 'good');
     else if (this.siege > BREAKOUT && (this.siege - BREAKOUT) % CLAIM_EVERY === 0 && this.claims) this.say('The city can found another outpost.', 'good');
+    if (this.siege === LAIR.wakes && this.owners[LAIR.sector] === Owner.None) {
+      for (const o of this.structs) if (o?.kind === 'camp' && sectorAt(o.x, o.z) === LAIR.sector) this.removeStruct(o);
+      this.owners[LAIR.sector] = Owner.Hive;
+      this.touch();
+      this.say(`The lair in ${SECTOR_DEFS[LAIR.sector].name} has woken. Attacks can now start there too, until you burn it out.`, 'bad');
+    }
     if (BLIGHT_AT.includes(this.siege) || (this.siege > BREAKOUT && (this.siege - BREAKOUT) % BLIGHT_EVERY === 0)) this.spreadBlight();
     if (CHARTERS.some((c) => c.siege === this.siege)) this.say('The town may take a new charter. Choose one of two, for good.', 'good');
     const next = this.omen;
@@ -1738,11 +1884,12 @@ export class Sim {
   private spreadBlight() {
     const open: number[] = [];
     for (let s = 0; s < this.owners.length; s++)
-      if (this.owners[s] === Owner.None && s !== this.camp && this.nests().some((h) => sectorsTouch(h, s))) open.push(s);
+      if (this.owners[s] === Owner.None && !this.camps.has(s) && this.nests().some((h) => sectorsTouch(h, s))) open.push(s);
     if (!open.length) return;
-    const s = open[this.rng.int(open.length)];
+    // It closes in on the city before it wanders off into the wild.
+    const close = open.filter((s) => !isOuter(s)), pick = close.length ? close : open, s = pick[this.rng.int(pick.length)];
     this.owners[s] = Owner.Hive;
-    this.version++;
+    this.touch();
     this.say(`Blight has taken ${SECTOR_DEFS[s].name}. Attacks can now start there too.`, 'bad');
   }
 
@@ -1773,6 +1920,7 @@ export class Sim {
         for (const s of this.structs) if (s && s.hp < s.max && this.cover[idx(s.x, s.z)] & 2) s.hp = Math.min(s.max, s.hp + s.max * FIRE_MEND);
       }
       this.wire();
+      this.charge();
       this.traffic.update(this);
       this.resupply();
       this.gather();
@@ -1818,8 +1966,9 @@ export class Sim {
 
     // With creatures about, `fire` picks the targets.
     if (this.hive.open && !this.count && !this.won) this.batter();
-    if (this.count || this.shells.length) {
+    if (this.count || this.shells.length || this.fires.length) {
       this.moveCreatures();
+      if (this.troops.length) this.moveTroops();
       this.fire();
     }
     if (this.attacking && this.spawnLeft <= 0 && this.count === 0 && !this.over) this.endSiege();
@@ -1859,11 +2008,13 @@ export class Sim {
       const t = idx(cx[i] | 0, cz[i] | 0);
       link[i] = head[t];
       head[t] = i;
-      crowd[t]++;
+      // Mortars aim at crowds, and nothing in the air makes one.
+      if (this.breed[i] !== Breed.Winged) crowd[t]++;
     }
     for (let i = 0; i < this.count; i++) {
       px[i] = cx[i];
       pz[i] = cz[i];
+      if (this.breed[i] === Breed.Winged) { this.fly(i); continue; }
       const x = cx[i] | 0, z = cz[i] | 0, t = z * N + x;
       if (!this.walkable(t)) {
         // Its bridge is gone, so it drowns. Anything stuck in rock climbs out.
@@ -1873,6 +2024,7 @@ export class Sim {
         continue;
       }
       const kind = this.breed[i], stats = BREEDS[kind], climber = kind === Breed.Climber;
+      if (climber && this.climbPlan) { this.climbPlan(); this.climbPlan = null; }
       const field = climber ? this.climbing : this.ground;
       let to = field.next[t];
       if (field.dist[t] === UNREACHED) to = -1;
@@ -1901,6 +2053,12 @@ export class Sim {
       if (!this.road[t]) speed *= this.terrain[t] === T.Grass ? 0.7 : 0.5;
       else if (this.road[t] === 2) speed *= 1.15;
       if (this.onWall[i]) speed *= CREATURE.climbSpeed;
+      if (this.stunned[i] > this.time) speed *= STUN.pace;
+      if (kind === Breed.Spitter && this.spit(i)) speed *= 0.06;
+      if (kind === Breed.Mender && this.busyUntil[i] <= this.time) this.mendHorde(i);
+      // Militia hold whatever reaches them, for as long as they last.
+      const guard = this.posts[t] ? this.troops[this.posts[t] - 1] : null;
+      if (guard && guard.hp > 0) { speed *= 0.12; guard.hp -= CREATURE.dps * stats.dps * DT; }
 
       if (target) {
         const dx = target.x + target.size / 2 - cx[i], dz = target.z + target.size / 2 - cz[i];
@@ -1934,6 +2092,115 @@ export class Sim {
       if (this.canStand(cx[i], Math.fround(nz), t, climber)) cz[i] = nz;
       else vz[i] = 0;
     }
+  }
+
+  /** The winged go straight for a building, over whatever is in between. Towers and walls do not tempt them. */
+  private fly(i: number) {
+    let s = this.prey[i] >= 0 ? this.structs[this.prey[i]] : null;
+    if (!s) {
+      let best = Infinity;
+      for (const o of this.structs) {
+        if (!o || isBarrier(o.kind) || isWeapon(o.kind) || (this.rushing && o.kind !== 'hall')) continue;
+        // Each has its own taste, so a flock spreads out over a district.
+        const d = Math.hypot(o.x - this.cx[i], o.z - this.cz[i]) * (0.8 + 0.4 * hash01(this.cid[i] * 31 + o.id));
+        if (d < best) { best = d; s = o; }
+      }
+      if (!s) return;
+      this.prey[i] = s.id;
+    }
+    const stats = BREEDS[Breed.Winged], dx = s.x + s.size / 2 - this.cx[i], dz = s.z + s.size / 2 - this.cz[i], d = Math.hypot(dx, dz) || 1;
+    const over = d < s.size / 2 + 0.5, pace = CREATURE.speed * stats.speed * (0.85 + 0.3 * hash01(this.cid[i] + 31)) * (this.stunned[i] > this.time ? STUN.pace : 1);
+    if (over) this.hurt(s, CREATURE.dps * stats.dps * DT);
+    // Above its prey it circles, otherwise it weaves a little on the way.
+    const a = this.time * 3 + this.cid[i], gx = over ? Math.cos(a) * 0.5 : dx / d + (Math.cos(a) * -dz * 0.25) / d, gz = over ? Math.sin(a) * 0.5 : dz / d + (Math.cos(a) * dx * 0.25) / d;
+    this.vx[i] += (gx * pace - this.vx[i]) * 0.15;
+    this.vz[i] += (gz * pace - this.vz[i]) * 0.15;
+    this.cx[i] = Math.max(0.05, Math.min(N - 0.05, this.cx[i] + this.vx[i] * DT));
+    this.cz[i] = Math.max(0.05, Math.min(N - 0.05, this.cz[i] + this.vz[i] * DT));
+  }
+
+  /** A spitter in range of a building stands still and spits at it, towers first. True while it is busy. */
+  private spit(i: number): boolean {
+    if (this.busyUntil[i] > this.time) return this.prey[i] === 1;
+    const x = this.cx[i], z = this.cz[i], r = Math.ceil(SPIT.range);
+    let best = Infinity, prey: Struct | null = null;
+    for (let zz = Math.max(0, (z | 0) - r); zz <= Math.min(N - 1, (z | 0) + r); zz++)
+      for (let xx = Math.max(0, (x | 0) - r); xx <= Math.min(N - 1, (x | 0) + r); xx++) {
+        const v = this.at[zz * N + xx];
+        if (!v) continue;
+        const s = this.structs[v - 1]!, d = Math.hypot(xx + 0.5 - x, zz + 0.5 - z);
+        if (d <= SPIT.range && d + (isWeapon(s.kind) ? 0 : 20) < best) { best = d + (isWeapon(s.kind) ? 0 : 20); prey = s; }
+      }
+    // Spitters use `prey` only to say whether they have stopped to spit.
+    this.prey[i] = prey ? 1 : -1;
+    this.busyUntil[i] = this.time + (prey ? SPIT.every : 0.6) * (0.9 + 0.2 * this.rng.next());
+    if (!prey) return false;
+    this.emit({ k: 'spit', x, z, tx: prey.x + prey.size / 2, tz: prey.z + prey.size / 2 });
+    this.hurt(prey, SPIT.damage);
+    return true;
+  }
+
+  private mendHorde(i: number) {
+    this.busyUntil[i] = this.time + 1;
+    let any = false;
+    for (const j of this.nearest(this.cx[i], this.cz[i], MEND_HORDE.radius, 0, [], MEND_HORDE.targets)) {
+      const full = this.fullHealth(this.breed[j]);
+      if (j === i || this.chp[j] >= full || this.time - this.mended[j] < 0.9) continue;
+      this.mended[j] = this.time;
+      this.chp[j] = Math.min(full, this.chp[j] + full * MEND_HORDE.share);
+      any = true;
+    }
+    if (any) this.emit({ k: 'mend', x: this.cx[i], z: this.cz[i] });
+  }
+
+  /** How well trained the militia are: as good as the best towers the city could have. */
+  private get drill() { return 1 + (TOWER_WAVE.filter((w) => w <= this.siege).length - 2) * 0.6; }
+
+  /** Every barracks with power turns out a fresh squad. */
+  private muster() {
+    this.troops = [];
+    for (const s of this.structs) {
+      if (s?.kind !== 'barracks' || s.power <= 0) continue;
+      for (let k = 0; k < SQUAD.men && this.troops.length < SQUAD.most; k++) {
+        const a = (k / SQUAD.men) * Math.PI * 2, x = s.x + 1 + Math.cos(a) * 1.5, z = s.z + 1 + Math.sin(a) * 1.5;
+        this.troops.push({ x, z, px: x, pz: z, hp: SQUAD.hp * this.drill, home: s.id, aim: a, cool: 0, look: k * 0.05, tx: x, tz: z });
+      }
+    }
+  }
+
+  /** The militia go to whatever comes nearest their barracks, and shoot at what is in front of them. */
+  private moveTroops() {
+    const { posts: held } = this;
+    held.fill(0);
+    for (let k = this.troops.length - 1; k >= 0; k--) if (this.troops[k].hp <= 0) { const { x, z } = this.troops[k]; this.emit({ k: 'fall', x, z }); this.troops.splice(k, 1); }
+    this.troops.forEach((t, k) => {
+      t.px = t.x;
+      t.pz = t.z;
+      const home = this.structs[t.home], angle = hash01(k * 7) * 6.283, bx = home ? home.x + 1 : t.tx, bz = home ? home.z + 1 : t.tz;
+      if ((t.look -= DT) <= 0) {
+        t.look = 0.4;
+        const near = this.nearest(t.x, t.z, 5, 0, this.hits, 1)[0] ?? this.nearest(bx, bz, SQUAD.reach, 0, this.hits, 1)[0];
+        const far = near === undefined || Math.hypot(this.cx[near] - bx, this.cz[near] - bz) > SQUAD.reach;
+        t.tx = far ? bx + Math.cos(angle) * 1.6 : this.cx[near];
+        t.tz = far ? bz + Math.sin(angle) * 1.6 : this.cz[near];
+      }
+      const dx = t.tx - t.x, dz = t.tz - t.z, d = Math.hypot(dx, dz);
+      if (d > 0.9) {
+        t.aim = Math.atan2(dx, dz);
+        const step = Math.min(d, SQUAD.speed * DT) / d, from = idx(t.x | 0, t.z | 0);
+        // They know the ways through their own walls.
+        if (this.canStand(Math.fround(t.x + dx * step), t.z, from, true)) t.x += dx * step;
+        if (this.canStand(t.x, Math.fround(t.z + dz * step), from, true)) t.z += dz * step;
+      }
+      held[idx(t.x | 0, t.z | 0)] = k + 1;
+      if ((t.cool -= DT) > 0) return;
+      const i = this.nearest(t.x, t.z, SQUAD.sight, 0, this.hits, 1)[0];
+      if (i === undefined) { t.cool = 0.15; return; }
+      t.cool = SQUAD.cooldown;
+      t.aim = Math.atan2(this.cx[i] - t.x, this.cz[i] - t.z);
+      this.chp[i] -= SQUAD.damage * this.drill;
+      this.emit({ k: 'rifle', x: t.x, z: t.z, tx: this.cx[i], tz: this.cz[i], air: this.breed[i] === Breed.Winged });
+    });
   }
 
   private blocker(t: number, climber: boolean): Struct | null {
@@ -1991,25 +2258,25 @@ export class Sim {
       this.owners[at] = Owner.None;
       this.say(`The outpost in ${SECTOR_DEFS[at].name} has fallen. You have lost the sector.`, 'bad');
     } else if (s.kind === 'camp') this.say(`The mining camp in ${SECTOR_DEFS[sectorAt(s.x, s.z)].name} has fallen, and everything there stands idle.`, 'bad');
-    else if (!isZoned(s.kind)) this.lost.push({ kind: s.kind, x: s.x, z: s.z, level: s.level });
+    else if (!isZoned(s.kind)) this.lost.push({ kind: s.kind, x: s.x, z: s.z, level: s.level, ...(s.form ? { form: s.form } : {}) });
   }
 
   /** Swaps the last creature into the gap so the arrays stay packed. */
   private drop(i: number) {
     const j = --this.count;
     if (i === j) return;
-    for (const a of [this.cx, this.cz, this.px, this.pz, this.vx, this.vz, this.chp, this.cid, this.breed, this.onWall, this.walled])
+    for (const a of [this.cx, this.cz, this.px, this.pz, this.vx, this.vz, this.chp, this.cid, this.breed, this.onWall, this.walled, this.prey, this.busyUntil, this.stunned, this.mended])
       a[i] = a[j];
   }
 
-  private nearest(x: number, z: number, range: number, min: number, out: number[], limit: number): number[] {
+  private nearest(x: number, z: number, range: number, min: number, out: number[], limit: number, only?: (i: number) => boolean): number[] {
     out.length = 0;
     const r = Math.ceil(range), tx = x | 0, tz = z | 0;
     const found: [number, number][] = [];
     for (let zz = Math.max(0, tz - r); zz <= Math.min(N - 1, tz + r); zz++)
       for (let xx = Math.max(0, tx - r); xx <= Math.min(N - 1, tx + r); xx++) {
         for (let i = this.head[zz * N + xx]; i >= 0; i = this.link[i]) {
-          if (this.chp[i] <= 0) continue;
+          if (this.chp[i] <= 0 || (only && !only(i))) continue;
           const d = (this.cx[i] - x) ** 2 + (this.cz[i] - z) ** 2;
           if (d > range * range || d < min * min) continue;
           if (limit === 1) { if (!found.length || d < found[0][0]) found[0] = [d, i]; }
@@ -2021,14 +2288,28 @@ export class Sim {
     return out;
   }
 
-  private wound(i: number, amount: number, by: Weapon) {
+  /** `plain` damage ignores how the creature is bred. */
+  private wound(i: number, amount: number, by: Weapon, plain = false) {
     const b = BREEDS[this.breed[i]];
-    const dealt = Math.min(this.chp[i], amount * (by === 'gun' ? b.gun : by === 'mortar' ? b.mortar : b.arc));
+    const dealt = Math.min(this.chp[i], amount * (plain ? 1 : by === 'gun' ? b.gun : by === 'mortar' ? b.mortar : b.arc));
     this.chp[i] -= dealt;
     this.tally.damage[by] += Math.max(0, dealt);
   }
 
   private hits: number[] = [];
+  private aloft = (i: number) => this.breed[i] === Breed.Winged;
+  private afoot = (i: number) => this.breed[i] !== Breed.Winged;
+
+  /** The creature in reach that takes the most killing, or -1. */
+  private toughest(x: number, z: number, range: number): number {
+    let best = -1, most = 0;
+    for (let i = 0; i < this.count; i++) {
+      if (this.chp[i] <= most || (this.cx[i] - x) ** 2 + (this.cz[i] - z) ** 2 > range * range) continue;
+      most = this.chp[i];
+      best = i;
+    }
+    return best;
+  }
 
   private fire() {
     const crew = this.haste, spot = this.focus;
@@ -2044,26 +2325,32 @@ export class Sim {
           if (s.ammo <= 0 && s.cool <= 0) this.dry += DT;
           continue;
         }
-        const range = this.range(s), might = (1 + (s.level - 1) * TOWER_UP.damage) * (s.kind === 'arc' ? 1 : this.shot);
+        const form = this.form(s), range = this.range(s), might = (form?.damage ?? 1) * (1 + (s.level - 1) * TOWER_UP.damage) * (s.kind === 'arc' ? 1 : this.shot);
         const x = s.x + 0.5, z = s.z + 0.5;
         if (s.kind === 'gun') {
           const w = WEAPONS.gun;
           const reach = (j: number) => this.chp[j] > 0 && Math.hypot(this.cx[j] - x, this.cz[j] - z) <= range;
-          const i = (near && marked.find(reach)) ?? this.nearest(x, z, range, 0, this.hits, 1)[0];
-          if (i === undefined) { if (!this.hitHeart(s)) s.cool = 0.15; if (this.won) return; continue; }
-          this.reload(s, w.cooldown);
-          s.aim = Math.atan2(this.cx[i] - x, this.cz[i] - z);
-          s.ammo = Math.max(0, s.ammo - 1 / this.magazine('gun'));
-          this.wound(i, w.damage * might, 'gun');
-          this.emit({ k: 'shot', x, z, tx: this.cx[i], tz: this.cz[i] });
+          const i = (near && marked.find(reach)) ?? (s.form === 2 ? this.toughest(x, z, range) : (s.form === 1 ? this.nearest(x, z, range, 0, this.hits, 1, this.aloft)[0] : undefined) ?? this.nearest(x, z, range, 0, this.hits, 1)[0]);
+          if (i === undefined || i < 0) { if (!this.hitHeart(s)) s.cool = 0.15; if (this.won) return; continue; }
+          const tx = this.cx[i], tz = this.cz[i], air = this.aloft(i);
+          this.reload(s, w.cooldown * (form?.cooldown ?? 1));
+          s.aim = Math.atan2(tx - x, tz - z);
+          s.ammo = Math.max(0, s.ammo - (form?.cooldown ?? 1) / this.magazine('gun'));
+          if (s.form === 1) for (const j of this.nearest(tx, tz, FLAK.radius, 0, this.hits, FLAK.targets)) this.wound(j, w.damage * might * (this.aloft(j) ? FLAK.air : 1), 'gun');
+          else this.wound(i, w.damage * might, 'gun', s.form === 2);
+          this.emit({ k: 'shot', x, z, tx, tz, air, form: s.form });
         } else if (s.kind === 'arc') {
           const w = WEAPONS.arc;
-          const list = this.nearest(x, z, range, 0, this.hits, w.targets * (this.techs.has('coils') ? 2 : 1));
+          const list = this.nearest(x, z, range, 0, this.hits, w.targets * (this.techs.has('coils') ? 2 : 1) * (s.form === 1 ? 2 : 1));
           if (!list.length) { if (!this.hitHeart(s)) s.cool = 0.15; if (this.won) return; continue; }
           this.reload(s, w.cooldown);
           const pts = [x, z];
-          for (const i of list) { this.wound(i, w.damage * might, 'arc'); pts.push(this.cx[i], this.cz[i]); }
-          this.emit({ k: 'arc', pts });
+          for (const i of list) {
+            this.wound(i, w.damage * might, 'arc');
+            if (s.form === 2) this.stunned[i] = this.time + STUN.time;
+            pts.push(this.cx[i], this.cz[i]);
+          }
+          this.emit({ k: 'arc', pts, air: list.map(this.aloft), form: s.form });
         } else {
           const w = WEAPONS.mortar, r = Math.ceil(range);
           let best = 0, bx = 0, bz = 0;
@@ -2072,17 +2359,17 @@ export class Sim {
               const n = this.crowd[zz * N + xx];
               if (!n) continue;
               const d = Math.hypot(xx - s.x, zz - s.z);
-              if (d > range || d < w.min) continue;
+              if (d > range || d < (s.form === 2 ? GREAT.min : w.min)) continue;
               // A little per-tower taste stops every mortar choosing the same tile.
               const weight = near && Math.hypot(xx + 0.5 - near.x, zz + 0.5 - near.z) <= FOCUS.radius ? FOCUS.weight : 1;
               const score = n * weight * (0.6 + 0.8 * hash01(idx(s.x, s.z) * 977 + zz * N + xx));
               if (score > best) { best = score; bx = xx + 0.5; bz = zz + 0.5; }
             }
           if (!best) { if (!this.hitHeart(s)) s.cool = 0.3; if (this.won) return; continue; }
-          this.reload(s, w.cooldown);
+          this.reload(s, w.cooldown * (form?.cooldown ?? 1));
           s.aim = Math.atan2(bx - x, bz - z);
           s.ammo = Math.max(0, s.ammo - 1 / this.magazine('mortar'));
-          this.shells.push({ x: bx, z: bz, t: w.flight, damage: w.damage * might });
+          this.shells.push({ x: bx, z: bz, t: w.flight, damage: w.damage * might, form: s.form });
           this.emit({ k: 'shell', x, z, tx: bx, tz: bz, time: w.flight });
         }
       }
@@ -2092,15 +2379,26 @@ export class Sim {
       s.t -= DT;
       if (s.t > 0) continue;
       this.shells.splice(k, 1);
-      const w = WEAPONS.mortar;
-      for (const i of this.nearest(s.x, s.z, w.splash * (this.techs.has('powder') ? 1.3 : 1), 0, this.hits, w.targets)) this.wound(i, s.damage, 'mortar');
-      this.emit({ k: 'boom', x: s.x, z: s.z });
+      const w = WEAPONS.mortar, great = s.form === 2;
+      for (const i of this.nearest(s.x, s.z, w.splash * (this.techs.has('powder') ? 1.3 : 1) * (great ? GREAT.splash : 1), 0, this.hits, great ? GREAT.targets : w.targets, this.afoot)) this.wound(i, s.damage, 'mortar');
+      this.emit({ k: 'boom', x: s.x, z: s.z, big: great });
+      if (s.form === 1) {
+        this.fires.push({ x: s.x, z: s.z, until: this.time + BURN.time, damage: (s.damage / w.damage) * BURN.damage });
+        this.emit({ k: 'burn', x: s.x, z: s.z, time: BURN.time });
+      }
+    }
+    if (this.fires.length && this.time - this.lastBurn >= 0.25) {
+      this.lastBurn = this.time;
+      this.fires = this.fires.filter((f) => f.until > this.time);
+      for (const f of this.fires) for (const i of this.nearest(f.x, f.z, BURN.radius, 0, this.hits, BURN.targets, this.afoot)) this.wound(i, f.damage * 0.25, 'mortar', true);
     }
     for (let i = this.count - 1; i >= 0; i--) {
       if (this.chp[i] > 0) continue;
       if (this.attacking) this.tally.killed++;
-      this.emit({ k: 'die', x: this.cx[i], z: this.cz[i], breed: this.breed[i] });
+      const x = this.cx[i], z = this.cz[i], breed = this.breed[i];
+      this.emit({ k: 'die', x, z, breed });
       this.drop(i);
+      if (breed === Breed.Carrier) this.burst(x, z);
     }
   }
 
@@ -2114,8 +2412,8 @@ export class Sim {
       if (this.zone[i]) zones.push([i, this.zone[i]]);
     }
     return {
-      v: 1, seed: this.seed, rng: this.rng.state, time: this.time, money: this.money, roads, zones,
-      structs: this.structs.filter((s) => s !== null).map((s) => [s.kind, s.x, s.z, s.level, s.hp, s.ammo]),
+      v: 1, size: N, seed: this.seed, rng: this.rng.state, time: this.time, money: this.money, roads, zones,
+      structs: this.structs.filter((s) => s !== null).map((s) => [s.kind, s.x, s.z, s.level, s.hp, s.ammo, s.form]),
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
       rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
@@ -2124,7 +2422,8 @@ export class Sim {
     };
   }
 
-  static load(d: SaveData): Sim {
+  static load(saved: SaveData): Sim {
+    const d = widen(saved);
     // A damaged save is better refused than played as a town with no hall or no money.
     if (![d.seed, d.time, d.money, d.siege, d.nextSiege].every(Number.isFinite) || !d.structs.some(([kind]) => kind === 'hall')) throw new Error('The save is damaged');
     const g = new Sim(d.seed, false);
@@ -2153,10 +2452,12 @@ export class Sim {
     g.relieved = d.relieved ?? g.relieved;
     g.policyLocks = new Set(d.policyLocks);
     for (const [i, k] of d.zones) g.zone[i] = k;
-    for (const [kind, x, z, level, hp, ammo] of d.structs) Object.assign(g.addStruct(kind, x, z, before && isBarrier(kind) ? 2 : level), before && isBarrier(kind) ? {} : { hp, ammo: ammo ?? 1 });
+    for (const [kind, x, z, level, hp, ammo, form] of d.structs) Object.assign(g.addStruct(kind, x, z, before && isBarrier(kind) ? 2 : level), before && isBarrier(kind) ? {} : { hp, ammo: ammo ?? 1, form: form ?? 0 });
     if (before) g.added = enrich(g.terrain, d.seed, (i) => g.busy(i));
     // Towns from before there was ore get their patches where they have not built yet.
     g.survey(d.soil ?? seams(g.terrain, d.seed, (i) => g.busy(i)));
+    // The outer ring was not there to be surveyed when this town was founded.
+    if (d.soil && !saved.size) for (const [i, k] of seams(g.terrain, d.seed, (i) => g.busy(i), isOuter)) g.soil[i] = k;
     g.owners.set(d.owners);
     g.hive = { ...g.hive, ...d.hive };
     // Before the long campaign the hive died after three strikes. Give older towns the new ending in proportion.
@@ -2171,6 +2472,19 @@ export class Sim {
     for (const id of d.goals ?? met()) g.goalsDone.add(id);
     return g;
   }
+}
+
+/** Moves a town from the first, nine-sector map to the middle of this one. */
+function widen(d: SaveData): SaveData {
+  if (d.size === N) return d;
+  const was = FIRST_SECTORS * SECTOR, by = RIM * SECTOR, tile = (i: number) => idx((i % was) + by, ((i / was) | 0) + by);
+  const pair = ([i, k]: [number, number]): [number, number] => [tile(i), k];
+  const owners = new Array<number>(SECTORS * SECTORS).fill(Owner.None);
+  d.owners.forEach((o, s) => { owners[(((s / FIRST_SECTORS) | 0) + RIM) * SECTORS + (s % FIRST_SECTORS) + RIM] = o; });
+  return {
+    ...d, size: N, owners, roads: d.roads.map(tile), avenues: d.avenues?.map(tile), zones: d.zones.map(pair), soil: d.soil?.map(pair), added: d.added?.map(pair),
+    structs: d.structs.map(([kind, x, z, ...rest]) => [kind, x + by, z + by, ...rest]), lost: d.lost.map((l) => ({ ...l, x: l.x + by, z: l.z + by })),
+  };
 }
 
 export function isZoned(k: Kind) {

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { N } from '../sim/config';
 import { env } from './env';
 
-const SIZE = 512, STILL = 3000, FLASH = 500;
+const SIZE = 768, STILL = 3000, FLASH = 500;
 
 /**
  * Hundreds of coloured lights for the price of one texture read. Lights are drawn as soft dots into a

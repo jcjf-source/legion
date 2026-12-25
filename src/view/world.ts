@@ -388,7 +388,7 @@ export class World {
     // Damage shows a moment after it is done, a few times a second at most.
     this.woundAge += dt;
     if (this.woundAge > 0.35) { this.woundAge = 0; this.buildings.weather(); }
-    this.buildings.setFar(rig.x, rig.z, this.quality === 'low' ? 0 : span > 62 ? 0 : 8 + span * 0.5);
+    this.buildings.setFar(rig.x, rig.z, this.quality === 'low' ? 0 : span > 62 ? 0 : 8 + span * 0.5, 1 - 0.5 * mix);
 
     const u = this.ground.uniforms;
     // The map colours are a tint, so the real city and its lights stay visible underneath.
@@ -412,7 +412,7 @@ export class World {
     this.horde.update(alpha, Math.max(game, 0.0001), 1.05 + smooth(20, 95, span) * 1.9, far < 0.99, this.quality === 'low' ? -1 : 1 - smooth(26, 34, span), rig.cam.position, rig.walls);
 
     this.effects.play(sim.events, span < 60, eye);
-    this.effects.update(game, span < 75, eye, TIERS[this.quality].grass, this.still);
+    this.effects.update(game, span < 75, eye, TIERS[this.quality].grass, this.still, alpha);
     this.grass.update(rig.x, rig.z, 1 - smooth(26, 44, span), style.grass ? TIERS[this.quality].grass : 0, panned, rig.sees);
     this.burnFlare(dt, game);
 

@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
-import { CAMP_FROM, AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, FARM, FOUNDRY, SITES, type SiteKind, idx, sectorCentre } from '../src/sim/config';
+import { BROOD, FORMS, RARE, SQUAD, WATCH, CAMP_AT, LAIR, PERK_YIELD, SECTOR, CAMP_FROM, AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, FARM, FOUNDRY, SITES, type SiteKind, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
 import { GOALS } from '../src/sim/goals';
 import { Sim, isZoned, type Struct } from '../src/sim/sim';
@@ -17,6 +18,8 @@ const print = (g: Sim) =>
 describe('the map', () => {
   test.each([1, 7, 21, 99, 1234, 5150, 77777, 424242, 901234])('seed %i: every sector can reach the town', (seed) => {
     const g = new Sim(seed);
+    g.owners.fill(Owner.City);
+    (g as any).rebuildFlow();
     for (let s = 0; s < SECTORS * SECTORS; s++) {
       const [x, z] = sectorCentre(s);
       expect(g.ground.dist[idx(x, z)]).toBeLessThan(UNREACHED);
@@ -98,7 +101,7 @@ describe('the horde', () => {
 
   test('stopping it with walls teaches it to climb, and climbers cross the wall', () => {
     const g = late(), r = 14;
-    g.siege = 11;
+    g.siege = 8;
     g.money = 1e6;
     build(g, 'wall', hx - r, hz - r, hx + r, hz - r);
     build(g, 'wall', hx + r, hz - r, hx + r, hz + r);
@@ -266,7 +269,7 @@ describe('research, upgrades and the strike', () => {
     expect(Sim.load(g.save()).won).toBe(true);
     // With the hive dead the whole map is open, the Maw included.
     g.money = 1e6;
-    for (const s of [8, 7, 6, 3, 0, 1]) expect(g.claim(s)).toBe('');
+    for (let round = 0; round < 8; round++) for (let s = 0; s < SECTORS * SECTORS; s++) if (s !== HIVE_SECTOR && g.nextDoor(s) && !g.claimProblem(s)) expect(g.claim(s)).toBe('');
     expect(g.claim(HIVE_SECTOR)).toBe('');
     expect(g.claims).toBe(0);
     expect(build(g, 'road', mx - 2, mz)).toBe('');
@@ -307,6 +310,7 @@ const drop = (g: Sim, breed: Breed, n: number, x: number, z: number, hp = 1e6) =
     g.breed[i] = breed;
     g.chp[i] = hp;
     g.cid[i] = 90000 + i;
+    (g as any).prey[i] = -1;
   }
 };
 
@@ -506,7 +510,8 @@ describe('sieges', () => {
     };
     const a = names(7);
     expect(a.map((s) => parseInt(s))).toEqual([6, 8, 11, 13, 16, 18, 21, 23, 26, 28, 31, 33]);
-    expect(new Set(a.slice(0, 4).map((s) => s.split(' ')[1])).size).toBe(OMENS.length);
+    expect(new Set(a.slice(0, 4).map((s) => s.split(' ')[1])).size).toBe(4);
+    expect(new Set(a.slice(6, 12).map((s) => s.split(' ')[1])).size).toBe(OMENS.length);
     expect(names(7)).toEqual(a);
     expect([1, 2, 3, 4].some((s) => names(s).join() !== a.join())).toBe(true);
   });
@@ -519,7 +524,7 @@ describe('sieges', () => {
     const routes = g.routes();
     expect(routes).toHaveLength(2);
     const from = routes[1][0], x = from % N, z = Math.floor(from / N);
-    expect(x < 4 || z > N - 5).toBe(true);
+    expect(x < SECTOR + 4 || z > N - SECTOR - 5).toBe(true);
     // Big enough that the first tick alone brings thirty.
     g.callSiege(1800);
     g.tick();
@@ -544,7 +549,7 @@ describe('sieges', () => {
   });
 
   test('creatures drown when their bridge goes, and climb out of rock', () => {
-    const g = rich(), water = g.terrain.indexOf(T.Water), rock = g.terrain.findIndex((t, i) => t === T.Mountain && i % N > 1 && g.terrain[i + 1] === T.Grass);
+    const g = rich(), water = g.terrain.indexOf(T.Water), rock = g.terrain.findIndex((t, i) => t === T.Mountain && g.ground.dist[i + 1] < UNREACHED && g.terrain[i + 1] === T.Grass);
     g.callSiege(1);
     drop(g, Breed.Plain, 1, (water % N) + 0.5, Math.floor(water / N) + 0.5);
     drop(g, Breed.Plain, 1, (rock % N) + 0.5, Math.floor(rock / N) + 0.5);
@@ -1051,20 +1056,20 @@ describe('ore and farms', () => {
 
 describe('the mining camp', () => {
   const ready = (seed = 7) => { const g = new Sim(seed); g.siege = CAMP_FROM; g.money = 1e5; return g; };
-  const [cx, cz] = sectorCentre(1);
+  const NORTH = HOME_SECTOR - SECTORS, [cx, cz] = sectorCentre(NORTH);
 
   test('one can go next door from siege 8, on any map, with a road that reaches the hall', { timeout: 30000 }, () => {
     const g = new Sim(7);
     g.money = 1e5;
-    expect(g.settle(1)).toContain(`after siege ${CAMP_FROM}`);
-    for (let seed = 1; seed <= 12; seed++) for (const s of [1, 3, 5, 7]) {
+    expect(g.settle(NORTH)).toContain(`after siege ${CAMP_FROM}`);
+    for (let seed = 1; seed <= 12; seed++) for (const s of [NORTH, HOME_SECTOR - 1, HOME_SECTOR + 1, HOME_SECTOR + SECTORS]) {
       const t = ready(seed), was = t.money, { cost, road } = t.campPlan(s);
       expect(t.settle(s), `sector ${s} on ${seed}`).toBe('');
       expect(was - t.money).toBe(cost);
       expect(road.length).toBeGreaterThan(20);
       const camp = find(t, 'camp')[0];
       expect(camp.net).toBe(find(t, 'hall')[0].net);
-      expect(t.settle(s === 1 ? 3 : 1)).toContain('only run one');
+      expect(t.settle(s === NORTH ? HOME_SECTOR - 1 : NORTH)).toContain('next camp can go up after siege');
     }
     expect(ready().settle(0)).toContain('Too far');
     expect(ready().settle(HIVE_SECTOR)).toContain('hive');
@@ -1073,17 +1078,17 @@ describe('the mining camp', () => {
   test('it has room for sites and towers, but not for a town', () => {
     const g = ready();
     expect(g.plan('gun', cx + 3, cz, cx + 3, cz).why).toContain('mining camp');
-    g.settle(1);
+    g.settle(NORTH);
     expect(build(g, 'gun', cx + 2, cz + 1)).toBe('');
     expect(g.plan('zoneHome', cx + 2, cz + 2, cx + 3, cz + 3).why).toContain('not for a town');
     g.peak = 5000;
     expect(g.plan('park', cx + 2, cz + 2, cx + 2, cz + 2).why).toContain('not for a town');
-    expect(g.plan('gun', ...sectorCentre(3), ...sectorCentre(3)).tiles[0].ok).toBe(false);
+    expect(g.plan('gun', ...sectorCentre(HOME_SECTOR - 1), ...sectorCentre(HOME_SECTOR - 1)).tiles[0].ok).toBe(false);
   });
 
   test('mines do better where the ground is known for ore, and stand idle once the camp falls', () => {
     const g = ready();
-    g.settle(1);
+    g.settle(NORTH);
     let at: number[] | null = null;
     for (let z = cz - 20; z < cz + 20 && !at; z++) for (let x = cx - 20; x < cx + 20 && !at; x++) {
       const way = g.plan('road', cx, cz + 1, x + 2, z + 2);
@@ -1096,32 +1101,86 @@ describe('the mining camp', () => {
     expect(g.perk('mine', mine.x, mine.z)).toBe(1.5);
     expect(g.brings(mine)).toBeGreaterThan(1);
     const again = Sim.load(JSON.parse(JSON.stringify(g.save())));
-    expect(again.camp).toBe(1);
+    expect([...again.camps]).toEqual([NORTH]);
     (g as any).hurt(find(g, 'camp')[0], 1e9);
-    expect(g.camp).toBe(-1);
+    expect(g.camps.size).toBe(0);
     expect(g.brings(mine)).toBe(0);
     expect(g.over).toBe(false);
-    expect(g.settle(1)).toBe('');
+    expect(g.settle(NORTH)).toBe('');
   });
 
   test('blight stays out of its sector, and it turns into an outpost for the difference in price', () => {
     for (let k = 0; k < 8; k++) {
       const g = ready();
-      g.settle(1);
+      g.settle(NORTH);
       for (let n = 0; n <= k; n++) g.rng.next();
       (g as any).spreadBlight();
-      expect(g.owners[1]).toBe(Owner.None);
+      expect(g.owners[NORTH]).toBe(Owner.None);
       expect(g.owners.filter((o) => o === Owner.Hive).length).toBe(2);
     }
     const g = ready();
-    g.settle(1);
+    g.settle(NORTH);
     g.siege = BREAKOUT;
     const was = g.money;
-    expect(g.claim(1)).toBe('');
+    expect(g.claim(NORTH)).toBe('');
     expect(was - g.money).toBe(KINDS.outpost.cost - KINDS.camp.cost);
-    expect(g.camp).toBe(-1);
-    expect(g.owners[1]).toBe(Owner.City);
+    expect(g.camps.size).toBe(0);
+    expect(g.owners[NORTH]).toBe(Owner.City);
     expect(find(g, 'camp').length).toBe(0);
+  });
+
+  test('a second camp can go beyond the first, out in the ring, where the ground is richest', () => {
+    const g = ready(), WEST = HOME_SECTOR - 1;
+    expect(g.settle(WEST)).toBe('');
+    g.siege = CAMP_AT[1];
+    expect(g.settle(WEST - 1)).toBe('');
+    expect(g.camps.size).toBe(2);
+    expect(find(g, 'camp').every((s) => s.net === find(g, 'hall')[0].net)).toBe(true);
+    expect(g.perk('farm', ...sectorCentre(WEST - 1))).toBe(PERK_YIELD.far);
+    expect(g.perk('farm', ...sectorCentre(WEST))).toBe(PERK_YIELD.near);
+  });
+});
+
+describe('the wider map', () => {
+  const old = () => JSON.parse(readFileSync(new URL('./nine-sectors.json', import.meta.url), 'utf8'));
+
+  test('a town from the nine-sector map moves to the middle with everything where it was', () => {
+    const d = old(), g = Sim.load(d), by = SECTOR, was = SECTOR * 3;
+    expect(g.owners[HOME_SECTOR]).toBe(Owner.City);
+    expect(g.owners[HIVE_SECTOR]).toBe(Owner.Hive);
+    expect(g.money).toBe(d.money);
+    for (const [kind, x, z] of d.structs) expect(g.structAt(x + by, z + by)?.kind).toBe(kind);
+    expect(g.structs.filter((s) => s).length).toBe(d.structs.length);
+    for (const i of d.roads) expect(g.road[idx((i % was) + by, Math.floor(i / was) + by)]).toBeGreaterThan(0);
+    run(g, 2);
+    // Its sites still stand on the ground they were built for, and so on all the land they knew.
+    for (const k of ['sawmill', 'quarry', 'farm']) for (const s of find(g, k)) expect(g.landOf(s)).toBe(d.lands[`${k} ${s.x - by} ${s.z - by}`]);
+    const all = Sim.load(d);
+    all.owners.fill(Owner.City);
+    (all as any).rebuildFlow();
+    for (let s = 0; s < SECTORS * SECTORS; s++) expect(all.ground.dist[idx(...sectorCentre(s))]).toBeLessThan(UNREACHED);
+    expect(g.soil.slice(0, by * N).some((k) => k)).toBe(true);
+    run(g, 60);
+    expect(g.over).toBe(false);
+    const again = Sim.load(JSON.parse(JSON.stringify(g.save())));
+    expect(again.structs.filter((s) => s).length).toBe(g.structs.filter((s) => s).length);
+    expect([...again.soil]).toEqual([...g.soil]);
+  });
+
+  test('the lair sleeps until its siege, then opens a front, and burning it out pays once', () => {
+    const g = rich();
+    g.hive.climb = g.hive.shell = 0;
+    g.siege = LAIR.wakes - 1;
+    g.callSiege(5);
+    slay(g);
+    expect(g.owners[LAIR.sector]).toBe(Owner.Hive);
+    expect(g.routes().length).toBeGreaterThan(1);
+    for (const s of [LAIR.sector - SECTORS]) g.owners[s] = Owner.City;
+    g.siege = 60;
+    const was = g.money, cost = g.claimCost(LAIR.sector);
+    expect(g.claim(LAIR.sector)).toBe('');
+    expect(g.money - was).toBe(LAIR.pay - cost);
+    expect(g.feats.has('lair')).toBe(true);
   });
 });
 
@@ -1217,5 +1276,153 @@ describe('city services', () => {
     expect(g.deal('stone', -20)).toContain('only 5');
     g.timber = g.room;
     expect(g.deal('timber', 20)).toContain('no room');
+  });
+});
+
+describe('new creatures', () => {
+  /** A siege under way with nothing of its own on the map. */
+  const quiet = (seed = 7) => { const g = new Sim(seed); g.siege = 12; g.money = 1e6; g.callSiege(0); (g as any).spawnLeft = 1; (g as any).spawnWait = 1e9; return g; };
+
+  test('winged ones cross walls and water to reach a building, and mortars cannot hurt them', () => {
+    const g = quiet(), home = find(g, 'home')[0] ?? find(g, 'hall')[0];
+    build(g, 'wall', home.x - 3, home.z - 3, home.x + 3, home.z - 3);
+    drop(g, Breed.Winged, 1, home.x, home.z - 14);
+    const whole = g.structs.reduce((n, s) => n + (s ? s.hp : 0), 0);
+    run(g, 10);
+    expect(g.cz[0]).toBeGreaterThan(home.z - 5);
+    expect(g.structs.reduce((n, s) => n + (s ? s.hp : 0), 0)).toBeLessThan(whole);
+    expect(find(g, 'wall').every((s) => s.hp === s.max)).toBe(true);
+    const hp = g.chp[0];
+    (g as any).shells.push({ x: g.cx[0], z: g.cz[0], t: 0, damage: 500, form: 0 });
+    (g as any).fire();
+    expect(g.chp[0]).toBe(hp);
+  });
+
+  test('a spitter stops short and hurts a wall it cannot touch', () => {
+    const g = quiet();
+    for (const s of g.structs) if (s?.kind === 'gun') (g as any).removeStruct(s);
+    build(g, 'wall', hx - 12, hz - 13, hx + 12, hz - 13);
+    drop(g, Breed.Spitter, 1, hx + 0.5, hz - 16);
+    run(g, 6);
+    const near = find(g, 'wall').filter((s) => s.hp < s.max);
+    expect(near.length).toBeGreaterThan(0);
+    expect(Math.hypot(near[0].x + 0.5 - g.cx[0], near[0].z + 0.5 - g.cz[0])).toBeGreaterThan(1.5);
+  });
+
+  test('a mender heals the wounded beside it, but not itself', () => {
+    const g = quiet(), full = (g as any).fullHealth(Breed.Plain);
+    drop(g, Breed.Plain, 1, 20.5, 20.5, full / 2);
+    drop(g, Breed.Mender, 1, 20.5, 20.5, 5);
+    run(g, 1.2);
+    expect(g.chp[0]).toBeGreaterThan(full / 2);
+    expect(g.chp[0]).toBeLessThanOrEqual(full);
+    expect(g.chp[1]).toBe(5);
+  });
+
+  test('a carrier bursts into young when it dies', () => {
+    const g = quiet(), { sent } = g.progress;
+    drop(g, Breed.Carrier, 1, 20.5, 20.5, 0);
+    g.tick();
+    expect(g.count).toBe(BROOD);
+    expect([...g.breed.slice(0, BROOD)].every((b) => b === Breed.Plain)).toBe(true);
+    expect(g.progress.sent).toBe(sent + BROOD);
+  });
+
+  test('each kind waits for its siege, then joins every horde', () => {
+    const g = new Sim(7);
+    for (const [k, r] of RARE.entries()) {
+      g.siege = r.from - 2;
+      expect(g.rareShares[k]).toBe(0);
+      g.siege = 60;
+      expect(g.rareShares[k]).toBeGreaterThanOrEqual(r.most);
+    }
+    g.siege = 40;
+    g.callSiege(1500);
+    const seen = new Set<number>();
+    for (let n = 0; n < 1200 && g.attacking; n++) { g.tick(); for (let i = 0; i < g.count; i++) seen.add(g.breed[i]); }
+    for (const r of RARE) expect(seen.has(r.breed)).toBe(true);
+  });
+});
+
+describe('new defences', () => {
+  const base = () => { const g = rich(); g.timber = g.stone = 200; build(g, 'coal', hx - 8, hz + 4); return g; };
+  const tower = (g: Sim, kind: 'gun' | 'arc' | 'mortar', level = 3) => {
+    expect(build(g, kind, hx + 8, hz + 3)).toBe('');
+    const s = g.structAt(hx + 8, hz + 3)!;
+    while (s.level < level) expect(g.improve(s)).toBe('');
+    return s;
+  };
+
+  test('a tower is refitted from level 3, for a price, and undo puts it back', () => {
+    const g = base(), s = tower(g, 'gun', 2);
+    expect(g.refit(s, 1)).toContain('level 3');
+    g.improve(s);
+    const was = g.money, reach = g.range(s);
+    expect(g.refit(s, 2)).toBe('');
+    expect(was - g.money).toBe(FORMS.gun[1].cost);
+    expect(g.range(s)).toBeGreaterThan(reach);
+    expect(Sim.load(JSON.parse(JSON.stringify(g.save()))).structAt(s.x, s.z)!.form).toBe(2);
+    g.undo();
+    expect(s.form).toBe(0);
+    expect(g.money).toBe(was);
+  });
+
+  test('a lost tower is rebuilt with its refit', () => {
+    const g = base(), s = tower(g, 'mortar');
+    g.refit(s, 1);
+    (g as any).hurt(s, 1e9);
+    g.rebuild();
+    expect(g.structAt(s.x, s.z)).toMatchObject({ kind: 'mortar', level: 3, form: 1 });
+  });
+
+  test('a flak gun does far more to the winged than a plain gun does', () => {
+    const harm = (form: number) => {
+      const g = base(), s = tower(g, 'gun');
+      for (const o of g.structs) if (o && o !== s && (o.kind === 'gun')) (g as any).removeStruct(o);
+      s.form = form;
+      g.callSiege(0); (g as any).spawnLeft = 1; (g as any).spawnWait = 1e9;
+      drop(g, Breed.Winged, 6, s.x + 3, s.z);
+      run(g, 1);
+      return 6e6 - g.chp.slice(0, 6).reduce((a, b) => a + b, 0);
+    };
+    expect(harm(1)).toBeGreaterThan(harm(0) * 3);
+  });
+
+  test('a battery fills from spare power and keeps towers firing when the lights go out', () => {
+    const g = base(), s = tower(g, 'arc');
+    build(g, 'battery', hx + 9, hz + 4);
+    const cell = find(g, 'battery')[0];
+    expect(cell.ammo).toBe(0);
+    run(g, 90);
+    expect(cell.ammo).toBeGreaterThan(0.9);
+    for (const o of g.structs) if (o && KINDS[o.kind].supply) (o.kind === 'hall' ? null : (g as any).removeStruct(o));
+    run(g, 3);
+    expect(s.power).toBeGreaterThan(0.5);
+    expect(cell.ammo).toBeLessThan(1);
+  });
+
+  test('a watchtower helps the towers around it reach further', () => {
+    const g = base(), s = tower(g, 'gun'), was = g.range(s);
+    expect(g.scouting).toBe(false);
+    expect(build(g, 'watch', hx + 9, hz + 3)).toBe('');
+    run(g, 2);
+    expect(g.range(s) / was).toBeCloseTo(WATCH.range);
+    expect(g.scouting).toBe(true);
+  });
+
+  test('a barracks sends out soldiers who hold back and hurt what comes near, and they go home after', () => {
+    const g = base();
+    expect(build(g, 'barracks', hx + 9, hz + 4)).toBe('');
+    run(g, 1);
+    g.callSiege(0); (g as any).spawnLeft = 1; (g as any).spawnWait = 1e9;
+    expect(g.troops).toHaveLength(SQUAD.men);
+    for (const s of g.structs) if (s?.kind === 'gun') (g as any).removeStruct(s);
+    drop(g, Breed.Plain, 10, hx + 16.5, hz + 2.5, 1e5);
+    run(g, 12);
+    expect(g.chp.slice(0, 10).some((h) => h < 1e5)).toBe(true);
+    expect(g.troops.some((t) => t.hp < g.troops[0].hp || g.troops.length < SQUAD.men)).toBe(true);
+    (g as any).spawnLeft = 0;
+    slay(g);
+    expect(g.troops).toHaveLength(0);
   });
 });
