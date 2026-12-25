@@ -1375,6 +1375,20 @@ describe('new defences', () => {
     expect(g.structAt(s.x, s.z)).toMatchObject({ kind: 'mortar', level: 3, form: 1 });
   });
 
+  test('a long gun picks out a mender behind a crowd', () => {
+    const g = base(), s = tower(g, 'gun');
+    s.form = 2;
+    g.callSiege(0); (g as any).spawnLeft = 1; (g as any).spawnWait = 1e9;
+    drop(g, Breed.Plain, 12, s.x + 3, s.z);
+    drop(g, Breed.Mender, 1, s.x + 7, s.z);
+    const at = g.count - 1;
+    g.chp.fill(1e4, 0, at);
+    g.chp[at] = 500;
+    (g as any).fire();
+    expect(g.chp[at]).toBeLessThan(500);
+    expect(Math.min(...g.chp.slice(0, at))).toBe(1e4);
+  });
+
   test('a flak gun does far more to the winged than a plain gun does', () => {
     const harm = (form: number) => {
       const g = base(), s = tower(g, 'gun');

@@ -678,6 +678,8 @@ export class Buildings {
   /** Woods within `detail` tiles of the view's centre are drawn in full, the rest as plain shapes. `thick` is the share of all trees to draw. */
   setFar(x: number, z: number, detail: number, thick: number) {
     this.thick = thick;
+    // The ground itself shows where the ore lies, so the sector map does without the stones.
+    this.batches.seam.mesh.visible = thick > 0.55;
     this.eyeX = x;
     this.eyeZ = z;
     this.detail = detail;

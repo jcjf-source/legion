@@ -78,25 +78,27 @@ export interface Form { name: string; text: string; cost: number; range: number;
 export const FORM_FROM = 3;
 export const FORMS: Record<'gun' | 'arc' | 'mortar', [Form, Form]> = {
   gun: [
-    { name: 'Flak gun', text: 'Shells burst among up to 6 creatures. Goes for winged ones first, at three times the damage.', cost: 500, range: 1.5, cooldown: 1, damage: 0.45, power: 1.25 },
-    { name: 'Long gun', text: 'Slow, heavy shots that reach far, pierce armour and pick out the toughest.', cost: 600, range: 5, cooldown: 4, damage: 5.5, power: 1.25 }],
+    { name: 'Flak gun', text: 'Shells burst among up to 6 creatures. The one gun that hits winged ones well, and it goes for them first.', cost: 500, range: 1.5, cooldown: 1, damage: 0.45, power: 1.25 },
+    { name: 'Long gun', text: 'Slow, heavy shots that reach far, pierce armour and pick out breakers, spitters, carriers and menders.', cost: 600, range: 5, cooldown: 4, damage: 5.5, power: 1.25 }],
   arc: [
-    { name: 'Storm coil', text: 'Hits twice as many at once, for half as much power again.', cost: 700, range: 0, cooldown: 1, damage: 1, power: 1.5 },
-    { name: 'Stun coil', text: 'Reaches further and slows whatever it hits, but does a quarter less damage.', cost: 700, range: 1.2, cooldown: 1, damage: 0.75, power: 1.25 }],
+    { name: 'Storm coil', text: 'Hits twice as many at once, harder and from further away, for half as much power again.', cost: 700, range: 1.5, cooldown: 1, damage: 1.3, power: 1.5 },
+    { name: 'Stun coil', text: 'Reaches much further and slows whatever it hits to a crawl, so other towers get longer to shoot.', cost: 700, range: 3, cooldown: 1, damage: 1, power: 1.25 }],
   mortar: [
     { name: 'Fire mortar', text: 'Leaves the ground burning, which even runners cannot outpace.', cost: 900, range: 0, cooldown: 1.15, damage: 0.8, power: 1.25 },
     { name: 'Great mortar', text: 'Much wider blasts from much further away, but it is slow and has a bigger blind spot.', cost: 1000, range: 6, cooldown: 1.7, damage: 1.5, power: 1.5 }],
 };
-export const FLAK = { targets: 6, radius: 1.6, air: 3 };
-export const STUN = { time: 1.4, pace: 0.45 };
+export const FLAK = { targets: 6, radius: 1.8, air: 8 };
+/** How much harder a long gun hits the kinds it goes for first: breakers, spitters, carriers and menders. */
+export const LONG = 1.5;
+export const STUN = { time: 1.8, pace: 0.35 };
 export const BURN = { radius: 1.7, time: 5, damage: 14, targets: 20 }; // damage a second
 export const GREAT = { min: 7, splash: 1.6, targets: 30 };
 /** How far a watchtower's view helps other towers, and how much further they then reach. */
-export const WATCH = { radius: 7, range: 1.2 };
+export const WATCH = { radius: 7, range: 1.25 };
 /** Power that a battery can lend to towers, and for how many seconds when full. */
 export const BATTERY = { power: 40, time: 60 };
 /** The squad that a barracks turns out for each siege. It guards the ground within `reach`, and trains as tower levels open. */
-export const SQUAD = { men: 8, reach: 13, hp: 150, speed: 2.3, sight: 3.2, cooldown: 0.5, damage: 9, most: 160 };
+export const SQUAD = { men: 8, reach: 13, hp: 150, speed: 2.3, sight: 3.2, cooldown: 0.5, damage: 16, most: 160 };
 
 // ---- Materials. They come from sites on the right ground, and travel to a store by road.
 export type SiteKind = 'sawmill' | 'quarry' | 'mine' | 'farm';
@@ -220,23 +222,23 @@ export const BREEDS = [
   { name: 'Runner', hp: 0.8, speed: 1.6, dps: 0.8, gun: 1, arc: 1, mortar: 0.2 },
   { name: 'Breaker', hp: 28, speed: 0.6, dps: 16, gun: 1, arc: 1, mortar: 1 },
   { name: 'Grounded', hp: 1, speed: 1, dps: 1, gun: 1, arc: 0.4, mortar: 1 },
-  { name: 'Winged', hp: 0.8, speed: 1.2, dps: 0.8, gun: 1, arc: 1, mortar: 0 },
+  { name: 'Winged', hp: 0.8, speed: 1.2, dps: 0.8, gun: 0.4, arc: 0.7, mortar: 0 },
   { name: 'Spitter', hp: 1.6, speed: 0.9, dps: 1, gun: 1, arc: 1, mortar: 1 },
   { name: 'Mender', hp: 3, speed: 0.9, dps: 0.5, gun: 1, arc: 1, mortar: 1 },
   { name: 'Carrier', hp: 14, speed: 0.65, dps: 6, gun: 1, arc: 1, mortar: 1 },
 ];
 /** Kinds that join every horde once the hive is old enough, whatever the city does. Their share grows by `grow` each siege, up to `most`. */
 export const RARE = [
-  { breed: Breed.Winged, name: 'Winged ones', from: 11, share: 0.025, grow: 0.003, most: 0.07, text: 'They fly straight over walls to your buildings, and mortars cannot touch them. Guns and arcs can, and flak guns are best.' },
-  { breed: Breed.Spitter, name: 'Spitters', from: 14, share: 0.02, grow: 0.003, most: 0.06, text: 'They stop short and spit acid at towers and walls. Mortars and long guns outreach them.' },
+  { breed: Breed.Winged, name: 'Winged ones', from: 11, share: 0.03, grow: 0.0035, most: 0.09, text: 'They fly straight over walls to your buildings. Mortars cannot touch them and ordinary guns mostly miss, so refit a few as flak guns. Soldiers from a barracks help too.' },
+  { breed: Breed.Spitter, name: 'Spitters', from: 14, share: 0.02, grow: 0.003, most: 0.06, text: 'They stop short and spit acid at towers and walls. Mortars and long guns outreach them, and long guns go for them first.' },
   { breed: Breed.Carrier, name: 'Carriers', from: 17, share: 0.003, grow: 0.0002, most: 0.006, text: 'They burst into six more creatures when they die, so kill them well away from town.' },
   { breed: Breed.Mender, name: 'Menders', from: 20, share: 0.01, grow: 0.0006, most: 0.018, text: 'They heal the creatures around them. Aim focus fire at them, or let long guns pick them out.' },
 ];
 /** Each of these kinds is worth several plain creatures, so once one has joined, the whole horde is this much smaller. */
 export const RARE_ROOM = 0.04;
-export const SPIT = { range: 5.5, every: 2, damage: 22 };
+export const SPIT = { range: 5.5, every: 2, damage: 34 };
 /** Each second, a share of full health to this many of the wounded nearby. Two menders do no more for a creature than one. */
-export const MEND_HORDE = { radius: 2.5, share: 0.06, targets: 10 };
+export const MEND_HORDE = { radius: 2.5, share: 0.09, targets: 12 };
 export const BROOD = 6;
 export const BREAKER_FROM = 7; // first siege that brings breakers
 export const BREAKER_EVERY = 150; // one per this many creatures
@@ -433,7 +435,7 @@ export const OMENS: Omen[] = [
   { id: 'iron', name: 'Iron tide', text: 'Most of it will be shellbacks, which shrug off guns. Bring arcs and mortars.', size: 0.8 },
   { id: 'beasts', name: 'Siege beasts', text: 'A smaller horde with three times the breakers. Focus fire brings them down.', size: 0.6 },
   { id: 'prongs', name: 'Two-pronged', text: 'A third of it will come from another edge of the map. Check both pink trails.', size: 0.7 },
-  { id: 'sky', name: 'Dark sky', text: 'Two in every five will be on the wing, flying over your walls. Guns, arcs and flak guns bring them down.', size: 0.7 },
+  { id: 'sky', name: 'Dark sky', text: 'Two in every five will be on the wing, flying over your walls. Flak guns are the answer, with arcs and soldiers to help.', size: 0.7 },
   { id: 'acid', name: 'Acid rain', text: 'Nearly a third of it will be spitters, which wear down towers from outside arc range. Bring mortars and long guns.', size: 0.7 },
 ];
 /** The last two need the hive to have bred their kind. Before this siege only the first four turn up. */

@@ -7,7 +7,7 @@ import {
   WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
   siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, PRONG_EVERY, type Omen,
   RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
-  CAMP_AT, FIRST_SECTORS, LAIR, PERK_SITE, RIM, SECTOR, isOuter, ACID, BATTERY, BROOD, BURN, FLAK, FORMS, FORM_FROM, type Form, GREAT, MEND_HORDE, OMEN_RARE, RARE, RARE_ROOM, SKY, SPIT, SQUAD, STUN, WATCH,
+  CAMP_AT, FIRST_SECTORS, LAIR, PERK_SITE, RIM, SECTOR, isOuter, ACID, BATTERY, BROOD, BURN, FLAK, LONG, FORMS, FORM_FROM, type Form, GREAT, MEND_HORDE, OMEN_RARE, RARE, RARE_ROOM, SKY, SPIT, SQUAD, STUN, WATCH,
 } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
@@ -2300,12 +2300,16 @@ export class Sim {
   private aloft = (i: number) => this.breed[i] === Breed.Winged;
   private afoot = (i: number) => this.breed[i] !== Breed.Winged;
 
-  /** The creature in reach that takes the most killing, or -1. */
+  /** Whether a long gun would pick it out of a crowd. */
+  private prized = (i: number) => this.breed[i] === Breed.Breaker || this.breed[i] >= Breed.Spitter;
+
+  /** What a long gun shoots at: the kinds worth picking out, and among those whatever takes the most killing. -1 when nothing is in reach. */
   private toughest(x: number, z: number, range: number): number {
     let best = -1, most = 0;
     for (let i = 0; i < this.count; i++) {
-      if (this.chp[i] <= most || (this.cx[i] - x) ** 2 + (this.cz[i] - z) ** 2 > range * range) continue;
-      most = this.chp[i];
+      const worth = this.chp[i] > 0 ? this.chp[i] * (this.prized(i) ? 1000 : 1) : 0;
+      if (worth <= most || (this.cx[i] - x) ** 2 + (this.cz[i] - z) ** 2 > range * range) continue;
+      most = worth;
       best = i;
     }
     return best;
@@ -2337,7 +2341,7 @@ export class Sim {
           s.aim = Math.atan2(tx - x, tz - z);
           s.ammo = Math.max(0, s.ammo - (form?.cooldown ?? 1) / this.magazine('gun'));
           if (s.form === 1) for (const j of this.nearest(tx, tz, FLAK.radius, 0, this.hits, FLAK.targets)) this.wound(j, w.damage * might * (this.aloft(j) ? FLAK.air : 1), 'gun');
-          else this.wound(i, w.damage * might, 'gun', s.form === 2);
+          else this.wound(i, w.damage * might * (s.form === 2 && this.prized(i) ? LONG : 1), 'gun', s.form === 2);
           this.emit({ k: 'shot', x, z, tx, tz, air, form: s.form });
         } else if (s.kind === 'arc') {
           const w = WEAPONS.arc;

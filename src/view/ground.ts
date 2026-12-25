@@ -253,6 +253,15 @@ export class Ground {
     for (const t of [this.splat, this.free, this.wet, this.map, this.over, this.mass, this.owner]) t.dispose();
   }
 
+  private broad = false;
+  /** Draws the land in broad strokes, for the sector map. */
+  coarsen(broad: boolean) {
+    if (broad === this.broad) return;
+    this.broad = broad;
+    const fine = SECTOR * SECTOR * 6;
+    for (const sheet of this.drape.children) (sheet as THREE.Mesh).geometry.setDrawRange(broad ? fine : 0, broad ? fine / 4 : fine);
+  }
+
   /** Leaves the see-through sheet out of the picture whenever it would be blank. */
   trimSheet() {
     const u = this.uniforms;
@@ -317,7 +326,7 @@ export class Ground {
 
   /** The land of one sector. All pieces share the same corners and only list different ones. */
   private piece(s: number): THREE.BufferGeometry {
-    const geo = new THREE.BufferGeometry(), list = new Uint32Array(SECTOR * SECTOR * 6), pos = this.land.getAttribute('position').array;
+    const fine = SECTOR * SECTOR * 6, geo = new THREE.BufferGeometry(), list = new Uint32Array(fine * 1.25), pos = this.land.getAttribute('position').array;
     for (const name of ['position', 'normal', 'color']) geo.setAttribute(name, this.land.getAttribute(name));
     const x0 = (s % SECTORS) * SECTOR, z0 = Math.floor(s / SECTORS) * SECTOR, box = new THREE.Box3(), v = new THREE.Vector3();
     let n = 0;
@@ -328,6 +337,15 @@ export class Ground {
           list[n++] = at;
           box.expandByPoint(v.fromArray(pos, at * 3));
         }
+    // After them comes the same land in tiles twice as wide, for the sector map. Corners 0 to 3 of a tile are its near left, far left, near right and far right.
+    const corner = (x: number, z: number, k: number) => (z * N + x) * 6 + ((x + z) % 2 === 0 ? [0, 1, 5, 2] : [0, 1, 2, 5])[k];
+    for (let z = z0; z < z0 + SECTOR; z += 2)
+      for (let x = x0; x < x0 + SECTOR; x += 2) {
+        const a = corner(x, z, 0), b = corner(x, z + 1, 1), c = corner(x + 1, z, 2), d = corner(x + 1, z + 1, 3);
+        list.set([a, b, d, a, d, c], n);
+        n += 6;
+      }
+    geo.setDrawRange(0, fine);
     geo.setIndex(new THREE.BufferAttribute(list, 1));
     geo.boundingBox = box;
     geo.boundingSphere = box.getBoundingSphere(new THREE.Sphere());

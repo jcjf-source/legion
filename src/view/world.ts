@@ -390,6 +390,8 @@ export class World {
     if (this.woundAge > 0.35) { this.woundAge = 0; this.buildings.weather(); }
     this.buildings.setFar(rig.x, rig.z, this.quality === 'low' ? 0 : span > 62 ? 0 : 8 + span * 0.5, 1 - 0.5 * mix);
 
+    this.ground.coarsen(span > 200);
+
     const u = this.ground.uniforms;
     // The map colours are a tint, so the real city and its lights stay visible underneath.
     u.uSector.value = mix * 0.62;
