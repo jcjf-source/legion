@@ -11,6 +11,7 @@ import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
 import { makeTerrain } from './terrain';
 import { Traffic } from './traffic';
+import { GOALS, type Feat, type Goal } from './goals';
 
 export interface Struct {
   id: number;
@@ -36,6 +37,7 @@ export type SimEvent =
   | { k: 'die'; x: number; z: number; breed: Breed }
   | { k: 'lost'; kind: Kind; x: number; z: number; size: number }
   | { k: 'focus'; x: number; z: number }
+  | { k: 'goal'; name: string; reward: number }
   | { k: 'msg'; text: string; tone: 'info' | 'good' | 'bad' };
 
 export interface SiegeReport {
@@ -116,6 +118,8 @@ export interface SaveData {
   relieved?: number;
   policyLocks?: PolicyId[];
   charters?: CharterId[];
+  goals?: string[];
+  feats?: Feat[];
 }
 
 interface Hive {
@@ -192,6 +196,9 @@ export class Sim {
   private spawnWait = 0;
   private breakers = 0;
   private scouted = false;
+  /** Goals met, by id, and what the player has done that only goals care about. */
+  goalsDone = new Set<string>();
+  feats = new Set<Feat>();
   private relieved = -RELIEF.every; // siege of the last relief grant
   private alarm = 1; // share of the hall's health at which the next alarm sounds
   private hurried = false; // this siege was called well before its time
@@ -1256,6 +1263,7 @@ export class Sim {
     if (this.focusWait > 0) return `Ready again in ${Math.ceil(this.focusWait)} s`;
     if (!this.structs.some((s) => s && isWeapon(s.kind) && s.power > 0 && this.canFocus(s, x, z))) return 'No working tower can reach that';
     this.aimAt = { x, z, until: this.time + FOCUS.time, ready: this.time + FOCUS.wait };
+    this.feats.add('focus');
     this.emit({ k: 'focus', x, z });
     return null;
   }
@@ -1308,6 +1316,7 @@ export class Sim {
       name, left, pay, early: this.hurried, relief,
     };
     this.raging = false;
+    if (beaten && !this.tally.lost) this.feats.add('clean');
     this.warn(this.tally.lost);
     if (this.siege === BREAKOUT - 1) this.say('One more siege stands between you and the open map. The hive is sending twice the usual breakers to stop you.', 'bad');
     if (this.siege === BREAKOUT) this.say('You have broken out! Your first outpost can now be founded in a neighbouring sector.', 'good');
@@ -1403,6 +1412,7 @@ export class Sim {
       this.traffic.update(this);
       this.resupply();
       this.census();
+      this.checkGoal();
     } else if (this.wiringDirty) this.wire();
 
     this.flowAge += DT;
@@ -1448,6 +1458,22 @@ export class Sim {
       this.fire();
     }
     if (this.attacking && this.spawnLeft <= 0 && this.count === 0 && !this.over) this.endSiege();
+  }
+
+  /** What the player is asked to do next, or null when every goal on offer is met. */
+  get goal(): Goal | null {
+    if (this.won) return null;
+    return GOALS.find((g) => (g.from ?? 0) <= this.siege && this.siege < (g.until ?? Infinity) && !this.goalsDone.has(g.id)) ?? null;
+  }
+
+  private checkGoal() {
+    const g = this.goal;
+    if (!g) return;
+    const { n, of } = g.progress(this);
+    if (n < of) return;
+    this.goalsDone.add(g.id);
+    this.money += g.reward;
+    this.emit({ k: 'goal', name: g.name, reward: g.reward });
   }
 
   private repair(share: number) {
@@ -1724,6 +1750,7 @@ export class Sim {
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
       rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
+      goals: [...this.goalsDone], feats: [...this.feats],
     };
   }
 
@@ -1755,7 +1782,11 @@ export class Sim {
     g.siege = d.siege;
     g.nextSiege = d.nextSiege;
     g.lost = d.lost.slice();
+    for (const f of d.feats ?? []) g.feats.add(f);
     g.refresh();
+    // A town from before there were goals is not paid for what it had already done.
+    const met = () => GOALS.filter((x) => { const { n, of } = x.progress(g); return n >= of; }).map((x) => x.id);
+    for (const id of d.goals ?? met()) g.goalsDone.add(id);
     return g;
   }
 }

@@ -348,6 +348,7 @@ export class Sound {
     if (!this.running || !this.hasSound || !list.length) return;
     for (const t of this.tally) t.n = t.g = 0;
     for (const e of list) {
+      if (e.k === 'goal') { this.ui('improve'); continue; }
       if (e.k === 'focus') { this.ui('flare', e.x, e.z); continue; }
       const i = e.k === 'shot' ? 0 : e.k === 'arc' ? 1 : e.k === 'shell' ? 2 : e.k === 'boom' ? 3
         : e.k === 'lost' ? (e.size > 1 ? 5 : 4) : e.k === 'die' ? (e.breed === Breed.Breaker ? 7 : 6) : -1;

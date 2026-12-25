@@ -8,6 +8,7 @@ import type { Overlay } from '../view/ground';
 import type { World } from '../view/world';
 import type { Sound } from '../audio/audio';
 import { icon } from './icons';
+import type { Goal } from '../sim/goals';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector<T>(s)!;
 const money = (n: number) => `${n < 0 ? '-' : ''}$${Math.abs(Math.round(n)).toLocaleString('en')}`;
@@ -68,7 +69,8 @@ export class UI {
         <div><b id="people"></b><span>people</span></div>
         <div><b id="power"></b><span>power used</span></div>
       </div>
-      <button id="siege" aria-label="What the hive knows"><b></b><span></span>${icon('more')}<i></i></button>`;
+      <button id="siege" aria-label="What the hive knows"><b></b><span></span>${icon('more')}<i></i></button>
+      <button id="goal" hidden><b></b><em></em><span></span><i></i></button>`;
     $('#side').innerHTML = `
       <div class="stack" id="levels">
         <button data-level="street" aria-label="Street view">${icon('street')}</button>
@@ -94,6 +96,7 @@ export class UI {
     $('#labels').innerHTML = SECTOR_DEFS.map(() => '<div hidden></div>').join('');
 
     $('#siege').onclick = () => this.showHive();
+    $('#goal').onclick = () => { const g = host.sim.goal; if (g) this.pursue(g); };
     $('#city').onclick = () => this.showCity();
     $('#menu').onclick = () => this.showMenu();
     $('#overlay').onclick = () => {
@@ -329,6 +332,7 @@ export class UI {
   hear(events: SimEvent[]) {
     for (const e of events) {
       if (e.k === 'msg') this.say(e.text, e.tone);
+      if (e.k === 'goal') this.say(`Done: ${e.name}.${e.reward ? ` You earned ${money(e.reward)}.` : ''}`, 'good');
       // Scattered walls are what walls are for. Anything else lost is news.
       if (e.k === 'lost' && e.kind !== 'wall') { this.losses++; this.lossAt = [e.x, e.z]; this.lossAge = 0; if (isZoned(e.kind)) this.homesLost++; this.fallen.push([e.kind, e.x, e.z]); }
     }
@@ -387,8 +391,10 @@ export class UI {
     const inside = p.x > 0 && p.x < w && p.y > 100 && p.y < h - 130;
     arrow.hidden = inside;
     if (inside) return;
-    const dx = p.x - w / 2, dy = p.y - h / 2, k = Math.min((w / 2 - (dx > 0 ? 90 : 36)) / Math.max(1, Math.abs(dx)), (h < 520 ? h / 2 - 50 : h / 2 - 190) / Math.max(1, Math.abs(dy)));
-    arrow.style.transform = `translate(${(w / 2 + dx * k - 24).toFixed(0)}px, ${(h / 2 + dy * k - 24).toFixed(0)}px)`;
+    const dx = p.x - w / 2, dy = p.y - h / 2, k = Math.min((w / 2 - (dx > 0 ? 90 : 36)) / Math.max(1, Math.abs(dx)), (h / 2 - 190) / Math.max(1, Math.abs(dy)));
+    // On a phone lying on its side only the left and right edges have room.
+    const [x, y] = h < 520 ? [dx > 0 ? w - 150 : 36, Math.max(182, Math.min(h - 150, p.y))] : [w / 2 + dx * k, h / 2 + dy * k];
+    arrow.style.transform = `translate(${(x - 24).toFixed(0)}px, ${(y - 24).toFixed(0)}px)`;
     (arrow.firstElementChild as HTMLElement).style.transform = `rotate(${Math.atan2(dy, dx).toFixed(2)}rad)`;
   }
 
@@ -452,6 +458,7 @@ export class UI {
     set('#advice', tip);
     $('#advice').classList.toggle('go', !!this.lead);
     this.drawTray();
+    this.drawGoal();
   }
 
   /** Where tapping the advice takes you: a spot on the map, or a dialog. */
@@ -459,6 +466,49 @@ export class UI {
   private follow() {
     if (typeof this.lead === 'function') this.lead();
     else if (this.lead) this.host.world.rig.goTo(this.lead[0], this.lead[1], 24);
+  }
+
+  /** The goal under the siege bar. It makes way for the siege itself. */
+  private drawGoal() {
+    // On a short screen an open tray needs the room more.
+    const { sim } = this.host, crowded = innerHeight < 800 && !$('#tray').hidden;
+    const g = sim.attacking || sim.over || crowded ? null : sim.goal, bar = $('#goal');
+    bar.hidden = !g;
+    document.body.classList.toggle('goal', !!g);
+    if (!g) return;
+    const { n, of } = g.progress(sim), [name, far, text, fill] = bar.children as unknown as HTMLElement[];
+    const set = (e: HTMLElement, s: string) => { if (e.textContent !== s) e.textContent = s; };
+    set(name, g.name);
+    set(far, of > 1 ? `${Math.min(n, of).toLocaleString('en')} / ${of.toLocaleString('en')}` : g.reward ? money(g.reward) : '');
+    set(text, g.text);
+    fill.style.width = `${Math.min(1, n / of) * 100}%`;
+  }
+
+  /** Takes the player to where a goal is met. */
+  private pursue({ lead }: Goal) {
+    const { rig } = this.host.world;
+    if (typeof lead === 'object') this.offer(GROUPS.find((g) => g.tools.some((c) => c.tool === lead.tool))!.id, lead.tool)();
+    else if (lead === 'trail') { this.offer('defence', 'gun')(); const at = this.trailhead(); if (at) rig.goTo(at[0], at[1], 24); }
+    else if (lead === 'towers') {
+      const s = this.weakest();
+      if (s) { rig.goTo(s.x, s.z, 24); this.select(s.id); } else this.offer('defence', null)();
+    } else if (lead === 'hive') this.showHive();
+    else if (lead === 'city') this.showCity();
+    else rig.setLevel('sector');
+  }
+
+  /** Where the pink trail first comes near a road, which is as far out as a tower can stand. */
+  private trailhead(): [number, number] | null {
+    const { sim } = this.host, i = sim.routes()[0]?.find((t) => sim.roadNear(t % N, Math.floor(t / N), 1) >= 0);
+    return i === undefined ? null : [i % N, Math.floor(i / N)];
+  }
+
+  /** The tower that is cheapest to improve now, if there is one. */
+  private weakest(): Struct | null {
+    const { sim } = this.host;
+    let weak: Struct | null = null;
+    for (const s of sim.structs) if (s && s.kind in WEAPONS && s.level < MAX_TOWER && !sim.towerWait(s) && (!weak || sim.towerCost(s) < sim.towerCost(weak))) weak = s;
+    return weak;
   }
 
   /** Opens a tray with one tool in hand. */
@@ -485,12 +535,12 @@ export class UI {
     this.lead = null;
     if (sim.attacking) return sim.focus ? 'Towers in reach are firing on your mark.' : sim.focusWait > 0 ? `You can mark again in ${Math.ceil(sim.focusWait)}s, and build while you wait.` : towers ? (this.contact ? 'Tap the horde to mark a spot. Towers in reach fire much faster at it.' : 'The horde is on its way along the pink trail. There is still time to build.') : 'You have no towers. Build one beside a road, near the pink trail.';
     if (sim.money < 0) return 'You are in debt, so towers fire slowly. Clear buildings that cost too much to run.';
-    if (sim.demandPower > sim.supply - 1) { this.lead = this.offer('power', 'turbine'); return 'The town is out of power, so it has stopped growing. Add a turbine or a coal plant.'; }
-    if (sim.dark > 3) return `${sim.dark} buildings are dark. Their roads do not reach a plant with power to spare.`;
-    if (towers < 3) {
-      // Where the trail first comes near a road, which is as far out as a tower can stand.
-      const r = sim.routes()[0], i = r?.find((t) => sim.roadNear(t % N, Math.floor(t / N), 1) >= 0);
-      if (i !== undefined) this.lead = [i % N, Math.floor(i / N)];
+    const goal = sim.goal?.id;
+    // The goal already says what these tips would.
+    if (sim.demandPower > sim.supply - 1 && goal !== 'power') { this.lead = this.offer('power', 'turbine'); return 'The town is out of power, so it has stopped growing. Add a turbine or a coal plant.'; }
+    if (sim.dark > 3 && goal !== 'power') return `${sim.dark} buildings are dark. Their roads do not reach a plant with power to spare.`;
+    if (towers < 3 && goal !== 'trail' && goal !== 'power') {
+      this.lead = this.trailhead();
       return 'The pink trail is the way the horde will come. Put towers beside it, near your roads.';
     }
     const rebuild = sim.rebuildCost;
@@ -498,11 +548,10 @@ export class UI {
       this.lead = () => { this.say(`Rebuilt ${sim.rebuild()}.`, 'good'); this.refresh(); };
       return `Tap here to rebuild the defences you lost, for ${money(rebuild)}.`;
     }
-    if (sim.charterOffer) { this.lead = () => this.showCity(); return `Your city can adopt a charter: ${sim.charterOffer[0].name} or ${sim.charterOffer[1].name}. Tap here to choose.`; }
+    if (sim.charterOffer && goal !== 'charter') { this.lead = () => this.showCity(); return `Your city can adopt a charter: ${sim.charterOffer[0].name} or ${sim.charterOffer[1].name}. Tap here to choose.`; }
     if (sim.siege > 0) {
       // Money in the bank stops nothing. Speak up after a loss, or when several upgrades could be paid for.
-      let weak: Struct | null = null;
-      for (const s of sim.structs) if (s && s.kind in WEAPONS && s.level < MAX_TOWER && !sim.towerWait(s) && (!weak || sim.towerCost(s) < sim.towerCost(weak))) weak = s;
+      const weak = this.weakest();
       const hurt = (sim.report?.lost ?? 0) > 0;
       if (weak && sim.money > sim.towerCost(weak) * (hurt ? 1.5 : 4)) {
         const { id, x, z } = weak;
@@ -523,10 +572,12 @@ export class UI {
     }
     const lone = sim.structs.find((s) => s?.kind === 'outpost' && sim.traffic.supplyRate(sim, s) <= 0);
     if (lone) { this.lead = [lone.x, lone.z]; return `Your outpost in ${SECTOR_DEFS[sectorAt(lone.x, lone.z)].name} needs a road from the city.`; }
-    if (sim.claims && sim.money > 2500) { this.lead = () => this.host.world.rig.setLevel('sector'); return 'You can afford an outpost. Tap here for the map, then tap a neighbouring sector.'; }
+    if (sim.claims && sim.money > 2500 && goal !== 'outpost') { this.lead = () => this.host.world.rig.setLevel('sector'); return 'You can afford an outpost. Tap here for the map, then tap a neighbouring sector.'; }
     const w = sim.want;
     {
-      const hungry = 12 + sim.people * 0.02, home = plots[Z.Home] < 6 && w.home > hungry, work = plots[Z.Work] < 6 && w.work > hungry, shop = plots[Z.Shop] < 6 && w.shop > hungry;
+      const hungry = 12 + sim.people * 0.02, home = plots[Z.Home] < 6 && w.home > hungry && goal !== 'homes' && goal !== 'city', work = plots[Z.Work] < 6 && w.work > hungry && goal !== 'income', shop = plots[Z.Shop] < 6 && w.shop > hungry;
+      // First things first: a new town needs power and towers before it needs to grow.
+      if (goal === 'power' || goal === 'trail') return '';
       if (home && (w.home >= w.work || !work) && (w.home >= w.shop || !shop)) { this.lead = this.offer('zones', 'zoneHome'); return 'People want to move in. Zone more homes beside a road.'; }
       if (work && (w.work >= w.shop || !shop)) { this.lead = this.offer('zones', 'zoneWork'); return 'People need work. Zone some industry, away from homes.'; }
       if (shop) { this.lead = this.offer('zones', 'zoneShop'); return 'People want shops. Zone some beside a road.'; }
@@ -658,6 +709,7 @@ export class UI {
       <ul><li>Drag to move, pinch to zoom, twist to turn. Zoom right out to see the sectors.</li>
       <li>The pink trail shows where the horde will come. Put towers beside it, near a road.</li>
       <li>Roads carry power to your towers, and ammo from the city hall.</li>
+      <li>Goals under the siege bar show you what to do next, and pay a reward.</li>
       <li>The hive answers whatever hurts it most. Mix your defences.</li></ul>
       <button class="btn" data-m="close">Start building</button>`, () => {});
   }

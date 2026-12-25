@@ -29,6 +29,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **Traffic is real.** People travel to work and shops, and goods and ammunition share the same roads. Jams cost income and starve towers. Avenues carry over three times as much, but the horde is quicker on them.
 - **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
 - **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Arcs breed grounded creatures that ignore most of the current. Spread the work and it learns nothing. Huge breakers join from the seventh siege.
+- **Goals** under the siege bar lead you from the first power plant to killing the hive, and each pays a reward. They live in `src/sim/goals.ts`, one entry each.
 - **Tap the horde during a siege** to mark a spot. Towers in reach fire much faster at it for six seconds.
 - **Some sieges are special**, such as a stampede or an attack from two sides. The siege bar warns you one siege ahead.
 - **You start with one sector** and hold it for 25 sieges. New towers, research and tower levels open as sieges pass. After that you can claim a neighbouring sector every few sieges.

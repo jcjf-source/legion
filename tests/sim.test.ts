@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
+import { GOALS } from '../src/sim/goals';
 import { Sim, isZoned, type Struct } from '../src/sim/sim';
 import { build, play, run } from './bot';
 
@@ -762,5 +763,35 @@ describe('third round fixes', () => {
     expect(() => Sim.load({ ...d, money: undefined as never })).toThrow();
     expect(() => Sim.load({ ...d, structs: d.structs.filter(([k]) => k !== 'hall') })).toThrow();
     expect(Sim.load(d).money).toBe(d.money);
+  });
+});
+
+describe('goals', () => {
+  test('a new town starts with power, and meeting a goal pays once and moves on', () => {
+    const g = new Sim(7);
+    expect(g.goal!.id).toBe('power');
+    build(g, 'coal', hx - 6, hz + 4);
+    const seen: string[] = [];
+    for (let k = 0; k < 60; k++) { g.tick(); for (const e of g.events) if (e.k === 'goal') seen.push(e.name); g.events.length = 0; }
+    expect(seen).toEqual(['Turn the lights on']);
+    expect(g.goal!.id).toBe('trail');
+  });
+
+  test('goals survive a save, and an older town is not paid for the past', () => {
+    const g = new Sim(7);
+    g.siege = 12;
+    g.goalsDone.add('ten');
+    const d = g.save();
+    expect([...Sim.load(d).goalsDone]).toEqual(['ten']);
+    const old = Sim.load({ ...d, goals: undefined, feats: undefined }), was = old.money;
+    expect(old.goalsDone.has('ten')).toBe(true);
+    old.tick();
+    expect(old.money).toBeLessThanOrEqual(was + 1);
+  });
+
+  test('every goal has its own id, and some goal is on offer in every siege until the hive is dead', () => {
+    expect(new Set(GOALS.map((x) => x.id)).size).toBe(GOALS.length);
+    const g = new Sim(7);
+    for (g.siege = 0; g.siege < 60; g.siege++) expect(g.goal).not.toBeNull();
   });
 });
