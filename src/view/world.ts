@@ -259,10 +259,10 @@ export class World {
       const c = !t.ok ? 0xe0344a : p.tool === 'clear' ? 0xff8a3c : 0xffffff;
       s.quad([t.x + 0.05, 0.06, t.z + 0.95], [t.x + 0.95, 0.06, t.z + 0.95], [t.x + 0.95, 0.06, t.z + 0.05], [t.x + 0.05, 0.06, t.z + 0.05], c);
     }
-    // The ground a sawmill or quarry would work.
+    // The ground a sawmill or quarry would work, or the homes a service would reach.
     for (const i of land) {
       const x = i % N, z = Math.floor(i / N), y = this.sim.terrain[i] === T.Mountain ? 1.6 : 0.07;
-      s.quad([x + 0.12, y, z + 0.88], [x + 0.88, y, z + 0.88], [x + 0.88, y, z + 0.12], [x + 0.12, y, z + 0.12], 0xffc83d);
+      s.quad([x + 0.12, y, z + 0.88], [x + 0.88, y, z + 0.88], [x + 0.88, y, z + 0.12], [x + 0.12, y, z + 0.12], p.tool === 'sawmill' || p.tool === 'quarry' ? 0xffc83d : 0x49c98a);
     }
     this.ghost.geometry.dispose();
     this.ghost.geometry = s.build();

@@ -40,6 +40,10 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **Shops live on passing trade.** Spread them where many people can reach them by road.
 - **Charters** are lasting choices between two bonuses, offered after certain sieges.
 - **Start a siege early** from the siege bar when you feel ready. You are paid for the days you skip.
+- **City services** open as the town grows, from 250 people. A park, fire station or clinic raises the appeal of the homes it reaches, and homes with more appeal pay more. Shops raise it too, and pollution lowers it.
+  - Parks also soak up waste, fire stations mend buildings during a siege, and homes lost near a clinic fill up again afterwards.
+  - A school makes research 15% cheaper, and a market buys and sells timber and stone.
+  - Landmark homes need 50% appeal, and their people pay more. The appeal map shows which homes are short of it.
 - **Waste feeds the hive.** Industry and coal make the next siege bigger.
 - **Sectors** are claimed with outposts. The hive claims them too, and then attacks from there.
 

@@ -15,7 +15,7 @@ export const enum Owner { None, City, Hive }
 
 export type Kind =
   | 'hall' | 'outpost' | 'home' | 'shop' | 'work'
-  | 'turbine' | 'coal' | 'depot' | 'sawmill' | 'quarry' | 'warehouse' | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
+  | 'turbine' | 'coal' | 'depot' | 'sawmill' | 'quarry' | 'warehouse' | ServiceKind | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
 
 export interface KindDef {
   name: string;
@@ -44,6 +44,11 @@ export const KINDS: Record<Kind, KindDef> = {
   sawmill: { name: 'Sawmill', size: 2, hp: 340, cost: 500, upkeep: 8, power: 2, lure: 180 },
   quarry: { name: 'Quarry', size: 2, hp: 480, cost: 900, upkeep: 14, power: 3, lure: 180 },
   warehouse: { name: 'Warehouse', size: 2, hp: 500, cost: 600, upkeep: 6, lure: 90 },
+  park: { name: 'Park', size: 1, hp: 120, cost: 150, upkeep: 2 },
+  fire: { name: 'Fire station', size: 2, hp: 520, cost: 900, upkeep: 20, power: 2, lure: 150 },
+  clinic: { name: 'Clinic', size: 2, hp: 420, cost: 1200, upkeep: 26, power: 3, lure: 150 },
+  school: { name: 'School', size: 2, hp: 420, cost: 1600, upkeep: 30, power: 3, lure: 150 },
+  market: { name: 'Market', size: 2, hp: 360, cost: 800, upkeep: 10, power: 2, lure: 150 },
   wall: { name: 'Wall', size: 1, hp: 320, cost: 12, upkeep: 0.1 },
   gate: { name: 'Gate', size: 1, hp: 240, cost: 40, upkeep: 0.5 },
   gun: { name: 'Gun tower', size: 1, hp: 260, cost: 300, upkeep: 4, power: 2, lure: 180 },
@@ -64,6 +69,31 @@ export const SITES: Record<SiteKind, { ground: number; radius: number; need: num
   sawmill: { ground: T.Forest, radius: 4.5, need: 38, best: 1.4, perDay: 8 },
   quarry: { ground: T.Mountain, radius: 3.6, need: 17, best: 1.4, perDay: 6 },
 };
+// ---- City services. Each covers the ground around it, and opens once the city has grown.
+export type ServiceKind = 'park' | 'fire' | 'clinic' | 'school' | 'market';
+/** People the city must have reached, how far the service reaches (0 means the whole city), and what it adds to a home's appeal. */
+export const SERVICES: Record<ServiceKind, { people: number; radius: number; appeal: number }> = {
+  park: { people: 250, radius: 5, appeal: 0.3 },
+  fire: { people: 500, radius: 10, appeal: 0.25 },
+  market: { people: 700, radius: 0, appeal: 0 },
+  clinic: { people: 900, radius: 10, appeal: 0.25 },
+  school: { people: 1200, radius: 0, appeal: 0 },
+};
+/** What a powered shop a short walk away adds to a home's appeal, and what each unit of pollution there takes off. */
+export const APPEAL = { shop: 0.2, waste: 0.5 };
+/** A home with full appeal pays this much more than one with none. */
+export const APPEAL_TAX = 0.6;
+/** Appeal that a home needs before it can become a landmark. */
+export const LANDMARK_APPEAL = 0.5;
+/** Waste that a park soaks up, the largest share of the city's waste that parks can soak up together, and the pollution each takes off its surroundings. */
+export const PARK_SOAK = { each: 2, most: 0.2, near: 0.12 };
+/** Share of full health that a fire station mends each second of a siege, for everything in its reach. */
+export const FIRE_MEND = 0.012;
+/** What each school takes off the price of research, and how many schools count. */
+export const SCHOOL = { off: 0.15, most: 2 };
+/** Prices at a market for one load, and how many change hands at a time. What does not fit in the stores sells for `sell` too. */
+export const MARKET = { sell: 12, buy: 30, lot: 20 };
+
 export const START_TIMBER = 80;
 /** What the city hall can store of each material, and what every warehouse adds. */
 export const STORE = { hall: 200, warehouse: 300 };
@@ -107,7 +137,9 @@ export const ZONE_REACH = 2; // tiles from a road that zones and services may si
 export const PEOPLE = [0, 5, 12, 28, 50];
 export const SHOP_JOBS = [0, 4, 9, 20, 34];
 export const WORK_JOBS = [0, 6, 12, 20, 34];
-export const ZONE_POWER = [0, 0.25, 0.6, 1.4, 3.4];
+export const ZONE_POWER = [0, 0.25, 0.6, 1.4, 2.6];
+/** People in landmark homes are better off, so each pays this many times the usual. It covers the crowding and power they add. */
+export const LANDMARK_PAY = 1.6;
 /** City population needed before buildings may reach level 2, 3 and 4. */
 export const LEVEL_PEOPLE = [0, 250, 900, 2400];
 export const MAX_ZONED = 4;

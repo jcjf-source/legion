@@ -601,6 +601,17 @@ describe('landmarks, trade and charters', () => {
     const g = rich();
     build(g, 'coal', hx - 8, hz + 4);
     const home = find(g, 'home').sort((a, b) => b.z - a.z)[0], shop = find(g, 'shop')[0], work = find(g, 'work')[0];
+    // A shop alone is not enough appeal: it takes a service or two.
+    expect(ready(g, home)).toContain('50% appeal');
+    (g as any).peak = 5000;
+    for (const tool of ['park', 'fire'] as const) {
+      let done = false;
+      for (let d = 1; d < 9 && !done; d++) for (let dx = -d; dx <= d && !done; dx++) for (let dz = -d; dz <= d && !done; dz++) {
+        const p = g.plan(tool, home.x + dx, home.z + dz, home.x + dx, home.z + dz);
+        done = p.tiles.every((t) => t.ok && !g.structAt(t.x, t.z)) && !g.apply(p);
+      }
+      expect(done, tool).toBe(true);
+    }
     expect(ready(g, home)).toBe('');
     g.siege = 9;
     expect(g.growthBlock(home)).toBe('Landmarks open after siege 10');
@@ -956,4 +967,99 @@ test('a hive that has just wrecked a grown city sends a smaller horde next', () 
   g.gorged = 0;
   expect(plump / g.nextSize).toBeCloseTo(0.6, 1);
   expect(full).toBeGreaterThan(0);
+});
+
+describe('city services', () => {
+  const grown = () => { const g = new Sim(7); g.siege = 5; g.money = 1e5; g.peak = 5000; build(g, 'coal', hx - 8, hz + 4); run(g, 2); return g; };
+  /** Puts a service on open ground as near as it can to a building. */
+  const beside = (g: Sim, tool: 'park' | 'fire' | 'clinic' | 'school' | 'market', s: Struct) => {
+    for (let d = 1; d < 12; d++) for (let dx = -d; dx <= d; dx++) for (let dz = -d; dz <= d; dz++) {
+      const p = g.plan(tool, s.x + dx, s.z + dz, s.x + dx, s.z + dz);
+      if (p.tiles.every((t) => t.ok && !g.structAt(t.x, t.z)) && !g.apply(p)) { run(g, 1.1); return find(g, tool)[0]; }
+    }
+    throw new Error(`no room for ${tool}`);
+  };
+
+  test('they open as the city grows, and stay open if it shrinks', () => {
+    const g = new Sim(7);
+    expect(g.locked('park')).toBe('Opens at 250 people');
+    expect(g.plan('park', hx + 4, hz + 3, hx + 4, hz + 3).why).toContain('Opens at');
+    g.peak = 260;
+    expect(g.locked('park')).toBe('');
+    run(g, 2);
+    expect(g.people).toBeLessThan(250);
+    expect(Sim.load(JSON.parse(JSON.stringify(g.save()))).locked('park')).toBe('');
+    // A town saved before there were services opens what its people allow.
+    const d = JSON.parse(JSON.stringify(g.save()));
+    delete d.peak;
+    expect(Sim.load(d).peak).toBe(g.people);
+  });
+
+  test('a park raises appeal and income, and takes off waste', () => {
+    const g = grown(), home = find(g, 'home')[0], before = g.appeal(home), { income, wasteTotal } = g;
+    beside(g, 'park', home);
+    expect(g.appeal(home)).toBeGreaterThan(before + 0.25);
+    expect(g.income).toBeGreaterThan(income);
+    expect(g.wasteTotal).toBeLessThan(wasteTotal);
+  });
+
+  test('a service without power reaches nobody', () => {
+    const g = grown(), home = find(g, 'home')[0], fire = beside(g, 'fire', home);
+    const lit = g.appeal(home);
+    build(g, 'clear', find(g, 'coal')[0].x, find(g, 'coal')[0].z);
+    // The hall makes a little power, and towers come first for it.
+    for (let x = hx - 12; x < hx + 14; x++) build(g, 'gun', x, hz + 4);
+    run(g, 1.1);
+    expect(fire.power).toBeLessThan(0.5);
+    expect(g.appeal(home)).toBeLessThan(lit);
+  });
+
+  test('a fire station mends buildings in a siege', () => {
+    const mended = (with_: boolean) => {
+      const g = grown(), gun = find(g, 'gun')[0];
+      if (with_) beside(g, 'fire', gun);
+      g.callSiege(1);
+      gun.hp = gun.max / 2;
+      run(g, 5);
+      return gun.hp / gun.max;
+    };
+    expect(mended(false)).toBeCloseTo(0.5, 3);
+    expect(mended(true)).toBeGreaterThan(0.53);
+  });
+
+  test('homes lost near a clinic are lived in again after the siege, one size smaller', () => {
+    const g = grown(), home = find(g, 'home')[0], { x, z } = home, clinic = beside(g, 'clinic', home);
+    (g as any).setLevel(home, 3);
+    const far = find(g, 'home').find((s) => Math.hypot(s.x - clinic.x, s.z - clinic.z) > 13);
+    g.callSiege(1);
+    (g as any).hurt(home, 1e9);
+    if (far) (g as any).hurt(far, 1e9);
+    expect(g.structAt(x, z)).toBe(null);
+    for (let n = 0; n < 4000 && g.attacking; n++) { g.chp.fill(0); g.tick(); }
+    expect(g.structAt(x, z)).toMatchObject({ kind: 'home', level: 2 });
+    expect(g.report!.lost).toBe(far ? 2 : 1);
+  });
+
+  test('a school makes research cheaper', () => {
+    const g = grown(), full = g.techCost('masonry');
+    beside(g, 'school', find(g, 'home')[0]);
+    expect(g.techCost('masonry')).toBe(Math.round(full * 0.085) * 10);
+  });
+
+  test('a market buys and sells, and never at a profit', () => {
+    const g = grown(), cash = g.money;
+    g.timber = 100;
+    expect(g.deal('timber', 20)).toContain('market');
+    beside(g, 'market', find(g, 'home')[0]);
+    const held = g.timber, was = g.money;
+    expect(cash).toBeGreaterThan(was);
+    expect(g.deal('timber', 20)).toBe('');
+    expect(g.deal('timber', -20)).toBe('');
+    expect(g.timber).toBe(held);
+    expect(g.money).toBeLessThan(was);
+    g.stone = 5;
+    expect(g.deal('stone', -20)).toContain('only 5');
+    g.timber = g.room;
+    expect(g.deal('timber', 20)).toContain('no room');
+  });
 });

@@ -1,4 +1,4 @@
-import { BREAKOUT, HIVE_HEARTS, HOME_SECTOR, MARCH_COST, Owner, TECHS } from './config';
+import { SERVICES, BREAKOUT, HIVE_HEARTS, HOME_SECTOR, MARCH_COST, Owner, TECHS } from './config';
 import type { Sim, Struct, Tool } from './sim';
 
 /** Things a player has done that leave no other trace in the town. */
@@ -18,6 +18,8 @@ export interface Goal {
   lead: Lead;
   /** Sieges survived before this goal is offered, and after which it is dropped if it was never met. */
   from?: number;
+  /** People the city must once have had before this goal is offered. */
+  people?: number;
   until?: number;
 }
 
@@ -42,6 +44,8 @@ export const GOALS: Goal[] = [
     progress: (g) => count(g, 2, (s) => isTower(s) && s.level >= 2) },
   { id: 'sawmill', name: 'Cut some timber', text: 'Build a sawmill beside the woods, near a road.', reward: 300, lead: { tool: 'sawmill' }, from: 1, until: 10,
     progress: (g) => count(g, 1, (s) => s.kind === 'sawmill') },
+  { id: 'park', name: 'Plant a park', text: 'Homes near a park pay more. Put it among them.', reward: 200, lead: { tool: 'park' }, from: 1, until: 12, people: SERVICES.park.people,
+    progress: (g) => count(g, 1, (s) => s.kind === 'park') },
   { id: 'income', name: 'Earn $300 a day', text: 'Zone industry and shops. Keep industry away from homes.', reward: 300, lead: { tool: 'zoneWork' }, until: 8,
     progress: (g) => ({ n: Math.max(0, Math.round(g.income)), of: 300 }) },
   { id: 'focus', name: 'Aim your towers', text: 'In the next siege, tap the horde to mark it.', reward: 300, lead: 'hive', from: 1, until: 8,
@@ -52,6 +56,8 @@ export const GOALS: Goal[] = [
     progress: (g) => count(g, 8, (s) => s.kind === 'wall' || s.kind === 'gate') },
   { id: 'quarry', name: 'Break some stone', text: 'Build a quarry by the rocks. Level 3 towers need stone.', reward: 500, lead: { tool: 'quarry' }, from: 3, until: 14,
     progress: (g) => count(g, 1, (s) => s.kind === 'quarry') },
+  { id: 'fire', name: 'Call the fire crews', text: 'A fire station mends what is near it, even in a siege.', reward: 400, lead: { tool: 'fire' }, from: 3, until: 16, people: SERVICES.fire.people,
+    progress: (g) => count(g, 1, (s) => s.kind === 'fire') },
   { id: 'research', name: 'Learn something new', text: 'Finish one piece of research.', reward: 400, lead: 'city', from: 2, until: 12,
     progress: (g) => flag(g.techs.size > 0) },
   { id: 'clean', name: 'Lose nothing', text: 'Get through a siege without losing a building.', reward: 500, lead: 'towers', from: 2, until: 15,
@@ -64,10 +70,14 @@ export const GOALS: Goal[] = [
     progress: (g) => count(g, 1, (s) => s.kind === 'warehouse') },
   { id: 'city', name: 'Become a city', text: 'Grow to 900 people. It opens more research.', reward: 600, lead: { tool: 'zoneHome' }, from: 1, until: 20,
     progress: (g) => ({ n: g.people, of: 900 }) },
+  { id: 'clinic', name: 'Look after people', text: 'Homes lost near a clinic fill up again after a siege.', reward: 500, lead: { tool: 'clinic' }, from: 5, until: 20, people: SERVICES.clinic.people,
+    progress: (g) => count(g, 1, (s) => s.kind === 'clinic') },
   { id: 'charter', name: 'Adopt a charter', text: 'Choose one of two lasting bonuses.', reward: 400, lead: 'city', from: 5, until: 25,
     progress: (g) => flag(g.charters.size > 0) },
   { id: 'ten', name: 'Survive 10 sieges', text: 'Keep adding and improving towers as the hive grows.', reward: 1000, lead: 'towers', from: 5,
     progress: (g) => ({ n: g.siege, of: 10 }) },
+  { id: 'school', name: 'Open a school', text: 'Research costs less with a school in the city.', reward: 600, lead: { tool: 'school' }, from: 7, until: 25, people: SERVICES.school.people,
+    progress: (g) => count(g, 1, (s) => s.kind === 'school') },
   { id: 'landmark', name: 'Grow a landmark', text: 'With 2,400 people, your best buildings can grow again.', reward: 1500, lead: 'city', from: 10, until: 35,
     progress: (g) => count(g, 1, (s) => s.level >= 4 && !isTower(s)) },
   { id: 'breakout', name: 'Break out', text: `Survive ${BREAKOUT} sieges to open the rest of the map.`, reward: 3000, lead: 'towers', from: 10,

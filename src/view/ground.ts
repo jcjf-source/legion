@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { N, Owner, SECTOR, SECTORS, T, TILES, Z, idx, inside, sectorCentre } from '../sim/config';
 import { hash01 } from '../sim/rng';
-import type { Sim, Struct } from '../sim/sim';
+import { isService, type Sim, type Struct } from '../sim/sim';
 import { GLSL, dress, env } from './env';
 import { COLORS as C } from './models';
 import { release } from './geometry';
@@ -9,7 +9,7 @@ import { release } from './geometry';
 /** How far inside the water's edge a spot is, below nothing on land. Noise breaks up the line. */
 const BANK = 'float bank(vec2 g, float near) { return near - 0.655 - (texture2D(uNoise, g * 0.085).r - 0.5) * 0.09 - (texture2D(uNoise, g * 0.27).g - 0.5) * 0.05; }';
 
-export type Overlay = 'none' | 'power' | 'traffic' | 'waste';
+export type Overlay = 'none' | 'power' | 'traffic' | 'waste' | 'appeal';
 
 /** The land itself, plus a see-through sheet draped over it for sector colours, overlays and the horde's mass. */
 export class Ground {
@@ -385,6 +385,7 @@ export class Ground {
     if (s) {
       const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
         : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? 0x4c4740 : 0x6e4a2a) : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
+        : s.kind === 'park' ? 0x3f8f45 : s.kind === 'fire' ? 0xd2452f : s.kind === 'clinic' ? 0xe8f3f2 : s.kind === 'school' ? 0xd8903a : s.kind === 'market' ? 0x8b5fb0
         : s.kind === 'depot' || s.kind === 'warehouse' ? 0x8a6a3c : s.kind === 'sawmill' ? 0xa8652c : s.kind === 'quarry' ? 0xb9b2a4
         : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;
       put(px, i, hex, 1);
@@ -458,6 +459,16 @@ export class Ground {
     const set = (i: number, r: number, g: number, b: number, a: number) => { px[i * 4] = r; px[i * 4 + 1] = g; px[i * 4 + 2] = b; px[i * 4 + 3] = a; };
     if (o === 'waste') {
       for (let i = 0; i < TILES; i++) if (sim.waste[i] > 0.02) set(i, 110, 45, 95, Math.min(210, 40 + sim.waste[i] * 190));
+    } else if (o === 'appeal') {
+      // Homes run from red through amber to green. The ground that any service reaches is tinted faintly.
+      for (let i = 0; i < TILES; i++) {
+        const s = sim.at[i] ? sim.structs[sim.at[i] - 1]! : null;
+        if (s?.kind === 'home') {
+          const a = sim.appeal(s);
+          a >= 0.5 ? set(i, 60, 175, 110, 235) : a >= 0.2 ? set(i, 240, 190, 50, 235) : set(i, 215, 70, 50, 235);
+        } else if (s && isService(s.kind)) set(i, 255, 255, 255, 220);
+        else if (sim.cover[i] && !sim.road[i]) set(i, 70, 140, 220, 60);
+      }
     } else if (o === 'traffic') {
       for (let i = 0; i < TILES; i++) {
         const s = sim.at[i] ? sim.structs[sim.at[i] - 1]! : null;

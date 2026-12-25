@@ -1,6 +1,6 @@
 import { LORRIES, CHARTER, CUT_OFF_DELAY, KINDS, LANDMARK, N, ROAD_CAPACITY, SHOP_DETOUR, SHOP_JOBS, TILES, TRADE, WORK_JOBS } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
-import { isSite, type Sim, type Struct } from './sim';
+import { isService, isSite, type Sim, type Struct } from './sim';
 
 /** Travel time on a tile compared with an empty road, from how full it is. */
 const delay = (full: number) => 1 + Math.min(5, Math.max(0, full - 0.7) * 2);
@@ -110,6 +110,7 @@ export class Traffic {
       else if (d === undefined) continue;
       else if (s.kind === 'shop') fresh[d] += SHOP_JOBS[s.level] * 0.3 * civil;
       else if (isSite(s.kind) && s.power > 0) send(d, this.toStore, LORRIES * sim.siteOf(s));
+      else if (isService(s.kind) && s.power > 0) fresh[d] += 6 * civil;
       else if (sim.usesAmmo(s) && s.ammo < 0.95) send(d, this.toDepot, 4);
     }
     // Drivers change their habits gradually, which also stops two equal routes flickering.

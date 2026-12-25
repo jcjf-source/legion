@@ -1,5 +1,5 @@
 import {
-  FORAGE, GORGE, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
+  APPEAL, APPEAL_TAX, FIRE_MEND, FORAGE, GORGE, LANDMARK_APPEAL, LANDMARK_PAY, MARKET, PARK_SOAK, SCHOOL, SERVICES, type ServiceKind, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
   AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
@@ -71,7 +71,7 @@ export type Weapon = 'gun' | 'arc' | 'mortar';
 
 export type Tool =
   | 'road' | 'avenue' | 'depot' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
-  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | 'sawmill' | 'quarry' | 'warehouse' | 'stonewall';
+  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | 'sawmill' | 'quarry' | 'warehouse' | 'stonewall' | ServiceKind;
 
 export interface Plan {
   tool: Tool;
@@ -127,6 +127,7 @@ export interface SaveData {
   charters?: CharterId[];
   goals?: string[];
   gorged?: number;
+  peak?: number;
   timber?: number;
   stone?: number;
   /** Woods and rock added to the map to give the home sector something to work. */
@@ -156,6 +157,7 @@ const UNDO_NAMES: Partial<Record<Tool, string>> = {
 
 const isWeapon = (k: Kind): k is Weapon => k === 'gun' || k === 'arc' || k === 'mortar';
 const isBarrier = (k: Kind) => k === 'wall' || k === 'gate';
+export const isService = (k: string): k is ServiceKind => k in SERVICES;
 export const isSite = (k: Kind): k is SiteKind => k === 'sawmill' || k === 'quarry';
 
 export class Sim {
@@ -188,6 +190,12 @@ export class Sim {
   traffic = new Traffic();
 
   people = 0;
+  /** The most people the city has ever had, which is what opens its services. */
+  peak = 0;
+  /** Which services reach each tile, one bit each: 1 park, 2 fire station, 4 clinic. */
+  cover = new Uint8Array(TILES);
+  /** Homes that fell within reach of a clinic this siege, by tile, with the level they had. */
+  private sheltered: [number, number][] = [];
   jobs = 0;
   shopJobs = 0;
   supply = 0;
@@ -378,6 +386,7 @@ export class Sim {
 
   /** Why a tool cannot be used yet, or ''. */
   locked(tool: Tool): string {
+    if (isService(tool)) return this.peak >= SERVICES[tool].people ? '' : `Opens at ${SERVICES[tool].people.toLocaleString('en')} people`;
     const at = UNLOCK[tool] ?? 0;
     return this.siege >= at ? '' : `Opens after siege ${at}`;
   }
@@ -545,7 +554,7 @@ export class Sim {
     this.sales = 0;
     for (const m of ['timber', 'stone'] as const) {
       // A store that is over full, after losing a warehouse, keeps what it has. What the hall gathers itself is too little to sell.
-      if (this[m] >= room) this.sales += (this.haul[m] - FORAGE[m]) * SURPLUS;
+      if (this[m] >= room) this.sales += (this.haul[m] - FORAGE[m]) * (this.trading ? MARKET.sell : SURPLUS);
       else this[m] = Math.min(room, this[m] + this.haul[m] / DAY);
     }
   }
@@ -708,8 +717,8 @@ export class Sim {
   private spent(kind: Kind, level: number, share = 1): number {
     let n = isBarrier(kind) && level > 1 ? (kind === 'gate' ? STONE_WALL.gate : STONE_WALL.cost) : KINDS[kind].cost;
     if (isWeapon(kind)) for (let l = 1; l < level; l++) n += this.upgradeCost(kind, l);
-    // A wreck leaves its footings, so towers and sites are cheap to put right.
-    return isWeapon(kind) || isSite(kind) ? n * share : n;
+    // A wreck leaves its footings, so towers, sites and services are cheap to put right.
+    return isWeapon(kind) || isSite(kind) || isService(kind) ? n * share : n;
   }
 
   /** What clearing a building pays: half of everything spent on it, less for damage. */
@@ -849,19 +858,39 @@ export class Sim {
     return '';
   }
 
+  /** Price of a piece of research, which schools bring down. */
+  techCost(id: TechId): number {
+    const schools = Math.min(SCHOOL.most, this.structs.filter((s) => s?.kind === 'school' && s.power > 0.5).length);
+    return Math.round((TECHS.find((x) => x.id === id)!.cost * (1 - SCHOOL.off * schools)) / 10) * 10;
+  }
+
+  /** Whether a market is open for trade. */
+  get trading(): boolean { return this.structs.some((s) => s?.kind === 'market' && s.power > 0.5); }
+
+  /** Buys (n > 0) or sells (n < 0) loads at a market. Says why not, or ''. */
+  deal(m: 'timber' | 'stone', n: number): string {
+    if (!this.trading) return 'That needs a market with power';
+    if (n > 0 && this[m] + n > this.room) return 'There is no room in the stores for that';
+    if (n > 0 && this.money < n * MARKET.buy) return `Needs $${n * MARKET.buy}`;
+    if (n < 0 && this[m] < -n) return `You have only ${Math.floor(this[m])} ${m}`;
+    this[m] += n;
+    this.money -= n > 0 ? n * MARKET.buy : n * MARKET.sell;
+    return '';
+  }
+
   techProblem(id: TechId): string {
     const t = TECHS.find((x) => x.id === id)!;
     if (this.techs.has(id)) return 'Known';
     if (this.siege < t.wave) return `After siege ${t.wave}`;
     if (this.age < t.age) return `Needs ${AGES[t.age].people.toLocaleString('en')} people`;
-    if (this.money < t.cost) return `Needs $${t.cost.toLocaleString('en')}`;
+    if (this.money < this.techCost(id)) return `Needs $${this.techCost(id).toLocaleString('en')}`;
     return '';
   }
 
   research(id: TechId): string {
     const why = this.techProblem(id);
     if (why) return why;
-    this.money -= TECHS.find((x) => x.id === id)!.cost;
+    this.money -= this.techCost(id);
     this.techs.add(id);
     for (const s of this.structs) if (s) this.setLevel(s, s.level);
     this.undoSteps = [];
@@ -1043,7 +1072,7 @@ export class Sim {
     this.rebuildFlow();
   }
 
-  /** Power runs along roads: each connected stretch of road is one grid. Towers are served first, then sites, then zones. */
+  /** Power runs along roads: each connected stretch of road is one grid. Towers are served first, then sites and services, then zones. */
   private wire() {
     this.wiringDirty = false;
     this.net.fill(-1);
@@ -1078,7 +1107,7 @@ export class Sim {
       this.demandPower += use;
       if (s.net < 0) continue;
       supply[s.net] += make;
-      if (isSite(s.kind)) sites[s.net] += use;
+      if (isSite(s.kind) || isService(s.kind)) sites[s.net] += use;
       else if (KINDS[s.kind].power) towers[s.net] += use;
       else zones[s.net] += use;
     }
@@ -1087,7 +1116,7 @@ export class Sim {
       if (!s) continue;
       const before = s.power;
       if (s.net < 0) s.power = this.output(s) > 0 ? 1 : 0;
-      else if (isSite(s.kind)) s.power = Math.max(0, Math.min(1, (supply[s.net] - towers[s.net]) / Math.max(0.01, sites[s.net])));
+      else if (isSite(s.kind) || (isService(s.kind) && KINDS[s.kind].power)) s.power = Math.max(0, Math.min(1, (supply[s.net] - towers[s.net]) / Math.max(0.01, sites[s.net])));
       else if (KINDS[s.kind].power) s.power = supply[s.net] <= 0 ? 0 : Math.min(1, supply[s.net] / Math.max(0.01, towers[s.net]));
       else if (isZoned(s.kind)) {
         const spare = Math.max(0, supply[s.net] - towers[s.net] - sites[s.net]);
@@ -1122,7 +1151,34 @@ export class Sim {
     return KINDS[s.kind].upkeep * (isWeapon(s.kind) ? 1 + (s.level - 1) * TOWER_UP.upkeep : 1);
   }
 
+  /** Marks what every working service reaches. */
+  private spread() {
+    this.cover.fill(0);
+    for (const s of this.structs) {
+      if (!s || !isService(s.kind) || s.power <= 0.5) continue;
+      const bit = s.kind === 'park' ? 1 : s.kind === 'fire' ? 2 : s.kind === 'clinic' ? 4 : 0;
+      if (bit) for (const i of this.around(s.kind, s.x, s.z)) this.cover[i] |= bit;
+    }
+  }
+
+  /** Every tile that a service placed here would reach. */
+  *around(kind: ServiceKind, x: number, z: number): Generator<number> {
+    const r = SERVICES[kind].radius, half = KINDS[kind].size / 2, cx = x + half, cz = z + half;
+    if (!r) return;
+    for (let tz = Math.floor(cz - r); tz <= cz + r; tz++)
+      for (let tx = Math.floor(cx - r); tx <= cx + r; tx++) if (inside(tx, tz) && Math.hypot(tx + 0.5 - cx, tz + 0.5 - cz) <= r) yield idx(tx, tz);
+  }
+
+  /** How good a home is to live in, from 0 to 1. Shops and services raise it, and pollution lowers it. */
+  appeal(s: Struct): number {
+    const i = idx(s.x, s.z), c = this.cover[i];
+    const n = (this.traffic.shopNear(this.roadNear(s.x, s.z)) ? APPEAL.shop : 0) + (c & 1 ? SERVICES.park.appeal : 0) + (c & 2 ? SERVICES.fire.appeal : 0) + (c & 4 ? SERVICES.clinic.appeal : 0);
+    return Math.max(0, Math.min(1, n - this.waste[i] * APPEAL.waste));
+  }
+
   private census() {
+    this.spread();
+    let parks = 0;
     let people = 0, shop = 0, sales = 0, work = 0, ore = 0, upkeep = 0, waste = 0, homesLit = 0;
     const foundry = this.charters.has('foundry');
     this.waste.fill(0);
@@ -1130,7 +1186,8 @@ export class Sim {
       if (!s) continue;
       upkeep += this.upkeep(s);
       const lit = s.power > 0;
-      if (s.kind === 'home') { const n = this.residents(s); people += n; if (lit) homesLit += n; }
+      if (s.kind === 'home') people += this.residents(s);
+      else if (s.kind === 'park') parks++;
       else if (s.kind === 'shop' && lit) { shop += SHOP_JOBS[s.level]; sales += SHOP_JOBS[s.level] * this.trade(s); }
       else if (s.kind === 'work') {
         const n = lit ? WORK_JOBS[s.level] : 0;
@@ -1149,6 +1206,9 @@ export class Sim {
           }
       }
     }
+    if (parks) for (let i = 0; i < TILES; i++) if (this.cover[i] & 1) this.waste[i] = Math.max(0, this.waste[i] - PARK_SOAK.near);
+    // Appeal needs the pollution of the whole city, so what homes pay is added up last.
+    for (const s of this.structs) if (s?.kind === 'home' && s.power > 0) homesLit += this.residents(s) * (s.level === 4 ? LANDMARK_PAY : 1) * (1 + APPEAL_TAX * this.appeal(s));
     let roads = 0;
     for (let i = 0; i < TILES; i++) roads += this.road[i] === 2 ? 3 : this.road[i];
     if (this.charters.has('market')) sales *= CHARTER.market;
@@ -1156,9 +1216,11 @@ export class Sim {
     const jobs = shop + work;
     const staffed = jobs ? Math.min(1, people / jobs) : 0;
     this.people = people;
+    this.grown(people);
     this.jobs = jobs;
     this.shopJobs = shop;
     this.wasteTotal = waste + people * 0.02;
+    this.wasteTotal -= Math.min(this.wasteTotal * PARK_SOAK.most, parks * PARK_SOAK.each);
     // Jams cost money: late workers and late goods.
     const gross = (homesLit * TAX.home + (sales * TAX.shop + craft * TAX.work) * staffed * (this.policies.rationing ? 1 - RATION_LOSS : 1)) * (0.35 + 0.65 * this.traffic.flow) / (1 + people / (CROWD * (this.charters.has('highrise') ? CHARTER.highriseCrowd : 1)));
     const kept = (this.policies.conscription ? 0.8 : 1) * (this.policies.curfew && this.attacking ? 0.5 : 1);
@@ -1167,6 +1229,14 @@ export class Sim {
     this.want.home = jobs * 1.05 + 40 - people;
     this.want.shop = people * 0.4 + 6 - shop;
     this.want.work = people * 0.65 + 6 - work;
+  }
+
+  /** Opens services as the city grows, and says so. */
+  private grown(people: number) {
+    if (people <= this.peak) return;
+    if (this.peak) for (const [k, { people: need }] of Object.entries(SERVICES))
+      if (this.peak < need && people >= need) this.say(`Your city has ${need.toLocaleString('en')} people. You can now build a ${KINDS[k as ServiceKind].name.toLowerCase()}, under Services.`, 'good');
+    this.peak = people;
   }
 
   /** Homes with no way to work by road. */
@@ -1231,6 +1301,7 @@ export class Sim {
     if (s.kind === 'home' && this.waste[idx(s.x, s.z)] > bear) return top ? 'Needs cleaner air to become a landmark' : 'Too much pollution nearby';
     if (this.people < LEVEL_PEOPLE[s.level]) return `Grows once the city reaches ${LEVEL_PEOPLE[s.level]} people`;
     if (top && s.kind === 'home' && !this.traffic.shopNear(road)) return `Needs a shop with power within ${LANDMARK.shop} road tiles`;
+    if (top && s.kind === 'home' && this.appeal(s) < LANDMARK_APPEAL - 0.001) return `Needs ${LANDMARK_APPEAL * 100}% appeal to become a landmark. A park, clinic or fire station nearby would help`;
     if (top && s.kind !== 'home' && !this.besideAvenue(s)) return 'Needs an avenue right beside it';
     if (s.hp < s.max * 0.9) return 'Damaged';
     if (s.kind === 'home' ? this.want.home <= 0 : s.kind === 'shop' ? this.want.shop <= 0 : this.want.work <= 0)
@@ -1435,6 +1506,17 @@ export class Sim {
   /** Seconds until focus fire can be ordered again. */
   get focusWait(): number { return this.attacking ? Math.max(0, this.aimAt.ready - this.time) : 0; }
 
+  /** People from homes lost near a clinic that still stands move back, into homes one size smaller. */
+  private takeHome() {
+    this.spread();
+    for (const [i, level] of this.sheltered) {
+      if (!(this.cover[i] & 4) || this.at[i] || this.zone[i] !== Z.Home || this.road[i]) continue;
+      this.tally.people -= this.residents(this.addStruct('home', i % N, (i / N) | 0, Math.max(1, level - 1)));
+      this.touch();
+    }
+    this.sheltered = [];
+  }
+
   private endSiege(left = 0) {
     const name = this.nextName;
     this.attacking = false;
@@ -1447,6 +1529,7 @@ export class Sim {
     if (this.rushing) { this.rushing = false; this.flowDirty = true; }
     // A few stragglers slinking home still counts as a win; a crowd of them does not.
     const beaten = left <= this.tally.sent * STRAGGLERS;
+    this.takeHome();
     let pay = 0, relief = 0;
     // Each building lost costs a tenth of the reward.
     if (beaten) pay = Math.round(Math.max(0, 1 - this.tally.lost / 10) * Math.min(CLEAN_PAY.most, CLEAN_PAY.perSiege * this.siege) * (this.hurried ? 1 + CLEAN_PAY.early : 1));
@@ -1564,7 +1647,10 @@ export class Sim {
       if (!this.attacking) {
         this.grow();
         this.repair(0.025);
-      } else if (this.techs.has('crews')) this.repair(0.008);
+      } else {
+        if (this.techs.has('crews')) this.repair(0.008);
+        for (const s of this.structs) if (s && s.hp < s.max && this.cover[idx(s.x, s.z)] & 2) s.hp = Math.min(s.max, s.hp + s.max * FIRE_MEND);
+      }
       this.wire();
       this.traffic.update(this);
       this.resupply();
@@ -1621,7 +1707,7 @@ export class Sim {
   /** What the player is asked to do next, or null when every goal on offer is met. */
   get goal(): Goal | null {
     if (this.won) return null;
-    return GOALS.find((g) => (g.from ?? 0) <= this.siege && this.siege < (g.until ?? Infinity) && !this.goalsDone.has(g.id)) ?? null;
+    return GOALS.find((g) => (g.from ?? 0) <= this.siege && (g.people ?? 0) <= this.peak && this.siege < (g.until ?? Infinity) && !this.goalsDone.has(g.id)) ?? null;
   }
 
   private checkGoal() {
@@ -1769,7 +1855,10 @@ export class Sim {
     // Walls are there to be knocked down, so they are counted apart.
     if (isBarrier(s.kind)) this.tally.walls++;
     else this.tally.lost++;
-    if (s.kind === 'home') this.tally.people += this.residents(s);
+    if (s.kind === 'home') {
+      this.tally.people += this.residents(s);
+      if (this.cover[idx(s.x, s.z)] & 4) this.sheltered.push([idx(s.x, s.z), s.level]);
+    }
     this.emit({ k: 'lost', kind: s.kind, x: s.x, z: s.z, size: s.size });
     this.removeStruct(s);
     if (s.kind === 'hall') {
@@ -1908,7 +1997,7 @@ export class Sim {
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
       rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
-      timber: this.timber, stone: this.stone, gorged: this.gorged, added: this.added,
+      timber: this.timber, stone: this.stone, gorged: this.gorged, peak: this.peak, added: this.added,
       goals: [...this.goalsDone], feats: [...this.feats],
     };
   }
@@ -1927,6 +2016,7 @@ export class Sim {
     for (const [i, k] of d.added ?? []) g.terrain[i] = k;
     g.added = d.added ?? [];
     g.gorged = d.gorged ?? 0;
+    g.peak = d.peak ?? 0;
     for (const i of d.roads) {
       g.road[i] = 1;
       if (g.terrain[i] === T.Mountain) g.terrain[i] = T.Grass;

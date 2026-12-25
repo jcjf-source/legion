@@ -410,6 +410,49 @@ export function makeModels(): Models {
   dig.made('gravel', () => { for (let k = 0; k < 6; k++) dig.blob(0.62 + (hash01(k) - 0.5) * 0.44, 0.05, 0.24 + (hash01(k + 9) - 0.5) * 0.2, 0.09 + hash01(k + 5) * 0.06, 0.7, k % 2 ? 0x8f877a : 0xa39c8d, k, 0); });
   m.quarry = dig.build();
 
+  // A lawn with paths, a pond, benches and a few trees
+  const green = new Shape().box(0, 0, 0, 0.96, 0.035, 0.96, 0x9a958c).box(-0.26, 0.035, -0.26, 0.38, 0.02, 0.38, 0x6fae4a).box(0.26, 0.035, -0.26, 0.38, 0.02, 0.38, 0x7ab552).box(-0.26, 0.035, 0.26, 0.38, 0.02, 0.38, 0x7ab552).box(0.26, 0.035, 0.26, 0.38, 0.02, 0.38, 0x6fae4a);
+  green.prism(0, 0.035, 0, 0.13, 0.13, 0.07, 10, 0xcfc8b8, 0x4f9db5).prism(0, 0.1, 0, 0.03, 0.02, 0.12, 6, 0xe9e2d2, 0xbfe4ee)
+    .prism(-0.28, 0.05, -0.28, 0.025, 0.018, 0.24, 5, 0x5b3d2a).crown(-0.28, 0.42, -0.28, 0.17, 1, 0x558237, 11, 16)
+    .prism(0.29, 0.05, 0.27, 0.025, 0.018, 0.2, 5, 0x5b3d2a).crown(0.29, 0.37, 0.27, 0.16, 1, 0x618f3e, 12, 16)
+    .prism(0.3, 0.05, -0.3, 0.02, 0.014, 0.18, 5, 0xddd8cb).crown(0.3, 0.33, -0.3, 0.12, 1.2, 0xc58a3a, 13, 12)
+    .box(-0.27, 0.055, 0.12, 0.2, 0.05, 0.05, 0x7a5434).box(0.12, 0.055, 0.29, 0.05, 0.05, 0.2, 0x7a5434);
+  for (let k = 0; k < 7; k++) green.blob(-0.4 + (k % 4) * 0.09, 0.07, 0.36 + (k > 3 ? 0.06 : 0), 0.03, 1, pick([0xe05a6a, 0xf0c040, 0xf4f0e6], k * 7), k, 0);
+  m.park = green.build();
+
+  // Red doors, a practice tower with a light on top, and an engine on the apron
+  m.fire = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, C.stone).box(-0.2, 0.05, -0.24, 1.4, 0.72, 1.2, 0xa8452f, 0x6f6a62).box(-0.2, 0.77, -0.24, 1.46, 0.07, 1.26, 0xe9e2d2, 0x77716a)
+    .box(-0.6, 0.05, 0.365, 0.4, 0.5, 0.03, 0xe9e2d2).box(-0.12, 0.05, 0.365, 0.4, 0.5, 0.03, 0xe9e2d2).box(0.34, 0.05, 0.365, 0.22, 0.42, 0.03, C.coal)
+    .box(-0.6, 0.3, 0.385, 0.34, 0.03, 0.02, 0xc23b27).box(-0.12, 0.3, 0.385, 0.34, 0.03, 0.02, 0xc23b27).windows(-0.2, 0.84, -0.4, 0.8, 0.7, 4, 1, 0.26, 0.12).box(-0.2, 1.1, -0.4, 0.86, 0.05, 0.76, C.steelDark)
+    .box(0.7, 0.05, -0.5, 0.42, 1.7, 0.42, 0xa8452f, 0x6f6a62).box(0.7, 1.4, -0.28, 0.2, 0.22, 0.02, C.coal).box(0.7, 1.75, -0.5, 0.5, 0.06, 0.5, 0xe9e2d2, 0x77716a).prism(0.7, 1.81, -0.5, 0.07, 0.06, 0.11, 8, 0xff3a22, 0xff3a22, -3)
+    .box(-0.6, 0.12, 0.68, 0.24, 0.2, 0.46, 0xd2362a).box(-0.6, 0.2, 0.86, 0.22, 0.12, 0.12, 0x1d2a30).box(-0.6, 0.33, 0.62, 0.07, 0.035, 0.44, 0xcfd6d8).box(-0.6, 0.06, 0.8, 0.27, 0.09, 0.09, 0x15181a).box(-0.6, 0.06, 0.55, 0.27, 0.09, 0.09, 0x15181a).box(-0.6, 0.32, 0.82, 0.12, 0.03, 0.04, 0x4aa8ff, 0x4aa8ff, -3).build();
+
+  // White wings either side of a glass front, with a lit cross and a landing pad
+  m.clinic = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, C.stone).box(-0.1, 0.05, -0.36, 1.6, 0.5, 0.96, 0xf1efe8, 0xb9b4a8).windows(-0.1, 0.12, -0.36, 1.6, 0.96, 6, 1, 0.3, 0.14)
+    .box(0.2, 0.55, -0.4, 0.96, 0.6, 0.8, 0xf1efe8, 0xb9b4a8).windows(0.2, 0.64, -0.4, 0.96, 0.8, 4, 1, 0.3, 0.16).box(0.2, 1.15, -0.4, 1.02, 0.05, 0.86, C.teal, 0x9fb7b5)
+    .box(-0.42, 0.55, 0.06, 0.09, 0.3, 0.05, 0xff4a4a, 0xff4a4a, -2.4).box(-0.42, 0.655, 0.065, 0.3, 0.09, 0.05, 0xff4a4a, 0xff4a4a, -2.4)
+    .box(-0.42, 0.05, 0.2, 0.5, 0.36, 0.18, 0x2c4a55).box(-0.42, 0.41, 0.22, 0.6, 0.04, 0.3, C.teal)
+    .prism(0.5, 0.05, 0.56, 0.34, 0.34, 0.05, 14, 0x55636c, 0x5d6b74).box(0.42, 0.105, 0.56, 0.05, 0.006, 0.3, C.white).box(0.58, 0.105, 0.56, 0.05, 0.006, 0.3, C.white).box(0.5, 0.105, 0.56, 0.14, 0.006, 0.05, C.white)
+    .box(-0.45, 0.1, 0.72, 0.2, 0.18, 0.36, C.white).box(-0.45, 0.17, 0.72, 0.205, 0.04, 0.3, 0xd2362a).box(-0.45, 0.06, 0.6, 0.23, 0.08, 0.08, 0x15181a).box(-0.45, 0.06, 0.84, 0.23, 0.08, 0.08, 0x15181a).build();
+
+  // Two brick wings around a bell tower, with a painted yard
+  m.school = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, 0x9b968a).box(0, 0.05, -0.42, 1.76, 0.62, 0.7, 0xb8705a, 0x8d887d).windows(0, 0.16, -0.42, 1.76, 0.7, 8, 1, 0.36, 0.13).roof(0, 0.67, -0.42, 1.86, 0.32, 0.8, 0x45606b, 0xb8705a)
+    .box(0, 0.05, -0.02, 0.44, 0.9, 0.3, 0xe8d9bd, 0x8d887d).box(0, 0.05, 0.135, 0.2, 0.34, 0.02, 0x6b4426).prism(0, 0.95, -0.04, 0.2, 0.2, 0.3, 4, 0xe8d9bd).prism(0, 1.25, -0.04, 0.27, 0, 0.36, 4, 0x45606b).box(0, 0.62, 0.135, 0.14, 0.14, 0.02, 0xfff3cf, 0xfff3cf, -1.2)
+    .box(0.52, 0.052, 0.52, 0.72, 0.008, 0.6, 0x5a8f6a).box(0.52, 0.062, 0.52, 0.02, 0.004, 0.6, C.white).box(-0.5, 0.052, 0.55, 0.7, 0.008, 0.5, 0x7ab552)
+    .prism(-0.72, 0.06, 0.62, 0.025, 0.018, 0.22, 5, 0x5b3d2a).crown(-0.72, 0.42, 0.62, 0.17, 1, 0x618f3e, 21, 14).prism(-0.36, 0.05, 0.36, 0.012, 0.01, 1.05, 5, C.white).box(-0.27, 0.98, 0.36, 0.18, 0.11, 0.012, C.mustard).build();
+
+  // Rows of stalls under striped awnings in front of an old hall
+  const fair = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, 0xa59c8a).box(0, 0.05, -0.62, 1.7, 0.5, 0.52, 0xe8c9a0, 0x8d887d).roof(0, 0.55, -0.62, 1.8, 0.28, 0.6, C.clay, 0xe8c9a0);
+  for (let k = 0; k < 5; k++) fair.box(-0.64 + k * 0.32, 0.05, -0.355, 0.2, 0.34, 0.02, 0x4a3427);
+  for (let k = 0; k < 6; k++) {
+    const x = -0.62 + (k % 3) * 0.62, z = k < 3 ? 0.06 : 0.62, tint = pick([0xd2452f, 0x2f8f8a, 0xe0ab3c, 0x8b5fb0], k * 5 + 2);
+    fair.box(x, 0.05, z, 0.42, 0.16, 0.22, 0x8f6540);
+    for (const [a, b] of [[-0.2, 0.13], [0.2, 0.13], [-0.2, -0.13], [0.2, -0.13]]) fair.box(x + a, 0.05, z + b, 0.02, 0.36, 0.02, 0x5d3d24);
+    for (let q = 0; q < 5; q++) fair.quad([x - 0.23 + q * 0.092, 0.38, z + 0.19], [x - 0.138 + q * 0.092, 0.38, z + 0.19], [x - 0.138 + q * 0.092, 0.48, z - 0.17], [x - 0.23 + q * 0.092, 0.48, z - 0.17], q % 2 ? C.white : tint);
+    for (let q = 0; q < 4; q++) fair.blob(x - 0.14 + q * 0.09, 0.23, z + 0.02, 0.035, 0.9, pick([0xd2452f, 0xe89a3a, 0x6fae4a, 0xf0d060], k * 4 + q), q, 0);
+  }
+  m.market = fair.build();
+
   // Twin sheds with timber and stone out on the apron
   const sheds = new Shape().box(0, 0, 0, 1.94, 0.06, 1.94, C.stoneDark);
   for (const x of [-0.46, 0.46]) sheds.box(x, 0.06, -0.24, 0.86, 0.62, 1.3, 0x9a5a45).roof(x, 0.68, -0.24, 0.92, 0.3, 1.38, C.steelDark, 0x9a5a45).box(x, 0.06, 0.415, 0.46, 0.44, 0.03, C.coal).box(x, 0.6, 0.42, 0.3, 0.1, 0.02, C.mustard);
@@ -552,6 +595,6 @@ function mortarBarrel(): THREE.BufferGeometry {
 
 export const SINGLE_MODELS: Partial<Record<Kind, string[]>> = {
   hall: ['hall'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], depot: ['depot'], gate: ['gate'],
-  sawmill: ['sawmill'], quarry: ['quarry'], warehouse: ['warehouse'],
+  sawmill: ['sawmill'], quarry: ['quarry'], warehouse: ['warehouse'], park: ['park'], fire: ['fire'], clinic: ['clinic'], school: ['school'], market: ['market'],
   gun: ['gun'], arc: ['arc'], mortar: ['mortar'],
 };

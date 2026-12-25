@@ -94,6 +94,8 @@ body.goal { --goal: 51px; }
 .info h2, .sheet h2 { margin: 0; font-size: 21px; line-height: 1.1; }
 .info header button, .sheet header button { width: 44px; height: 44px; margin: -8px -10px -8px 0; display: grid; place-items: center; flex: none; }
 .info p, .sheet p { margin: 0; }
+.actions.deals { display: grid; grid-template-columns: 1fr 1fr; }
+.actions.deals .btn { padding: 6px 8px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* Long reports scroll under their buttons, so the choice is always in view. */
@@ -145,6 +147,8 @@ body.goal { --goal: 51px; }
   /* Lying on its side, the screen has room for the town only if the trays keep to the left. */
   #bottom { right: auto; width: min(440px, 56vw); justify-items: start; }
   #tray { padding: 6px; gap: 4px; }
+  .actions.deals { grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+  .actions.deals .btn { padding: 4px 2px; font-size: 14px; white-space: nowrap; }
   .cards button { min-height: 0; padding: 4px 2px; }
   .cards button svg { display: none; }
   #tools button { min-height: 46px; padding: 4px 0; font-size: 14px; }

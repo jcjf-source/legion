@@ -44,6 +44,7 @@ export class Bot {
     if (g.hive.open) this.attackHeart();
     // Saving for the march comes before mending everything.
     if (this.opts.defend) this.dig();
+    if (!this.opts.weak && !this.opts.idle && !process.env.NOSERVE) this.serve();
     if (g.rebuildCost && this.opts.defend && (!this.saving || g.rebuildCost < g.money * 0.4)) g.rebuild();
     this.plug();
     this.relink();
@@ -200,6 +201,23 @@ export class Bot {
     for (let k = this.camp; k < 40 && g.money > 2500; k++) if (!this.place(k % 3 ? 'mortar' : 'arc', at % N, Math.floor(at / N), 9)) break;
   }
 
+  /** One new city service a day, where it reaches the most homes that lack it. */
+  private serve() {
+    const g = this.g, have = (k: string) => g.structs.some((s) => s?.kind === k);
+    if (this.saving || g.money < 2500 || g.supply < g.demandPower + 4) return;
+    for (const [tool, bit, least] of [['park', 1, 14], ['fire', 2, 30], ['clinic', 4, 30]] as const) {
+      if (g.locked(tool)) continue;
+      let best = least - 1, at = [0, 0];
+      for (let z = hz - 20; z <= hz + 20; z += 2) for (let x = hx - 20; x <= hx + 20; x += 2) {
+        let n = 0;
+        for (const i of g.around(tool, x, z)) if (!(g.cover[i] & bit) && g.at[i] && g.structs[g.at[i] - 1]!.kind === 'home') n++;
+        if (n > best && g.plan(tool, x, z, x, z).tiles.every((t) => t.ok)) { best = n; at = [x, z]; }
+      }
+      if (best >= least && !build(g, tool, at[0], at[1])) return;
+    }
+    if (!g.locked('school') && !have('school') && g.siege > 6) this.place('school', hx - 4, hz + 5, 14);
+  }
+
   /** Sites for timber and stone, a few more as the campaign goes on. */
   private dig() {
     const g = this.g, have = (k: string) => g.structs.filter((s) => s?.kind === k).length, few = this.opts.weak || this.opts.idle;
@@ -306,7 +324,7 @@ export function play(
       const kept = (k: string) => g.structs.filter((s) => s?.kind === k).map((s) => s!), shops = kept('shop'), towers = [...kept('gun'), ...kept('arc'), ...kept('mortar')];
       const mean = (n: number[]) => (n.reduce((a, b) => a + b, 0) / Math.max(1, n.length)).toFixed(2);
       log?.(
-        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff}` +
+        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff} services ${['park', 'fire', 'clinic', 'school', 'market'].map((k) => g.structs.filter((s) => s?.kind === k).length).join('/')} homes ${[1, 2, 3, 4].map((l) => g.structs.filter((s) => s?.kind === 'home' && s.level === l).length).join('/')}` +
           ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)} timber ${Math.floor(g.timber)}+${g.haul.timber.toFixed(1)} stone ${Math.floor(g.stone)}+${g.haul.stone.toFixed(1)} of ${g.room} towers ${towers.length}x${mean(towers.map((s) => s.level))} top ${[...kept('home'), ...shops, ...kept('work')].filter((s) => s.level === 4).length} trade ${mean(shops.map((s) => g.trade(s)))}${g.siege > 30 && !g.hive.open ? ` | ${g.marchProblem() || 'ready to march'}, techs ${[...g.techs].join(' ')}, own ${[...g.owners].join('')}` : ''}`,
       );
       walls = 0;
