@@ -533,7 +533,7 @@ export class UI {
     }
     if (sim.siege > 0 && TECHS.some((t) => !sim.techProblem(t.id))) { this.lead = () => this.showCity(); return 'You can afford new research. Tap here.'; }
     if (sim.siege > 0 && sim.siege < 9 && sim.money > 700 && towers < 30) return 'Tap a tower to improve it, or add more along the pink trail.';
-    if (sim.early && towers > 5) { this.lead = () => this.showHive(); return 'Feeling ready? Tap here to call the siege early. You are paid for the days you skip, and the reward is larger.'; }
+    if (sim.early && towers > 2) { this.lead = () => this.showHive(); return 'Feeling ready? Tap here to call the siege early. You are paid for the days you skip, and the reward is larger.'; }
     return '';
   }
 
@@ -743,7 +743,7 @@ export class UI {
 
   private showHive() {
     const { sim } = this.host;
-    const extra = Math.round((sim.wasteTotal / 250) * 100);
+    const extra = Math.round(sim.wasteShare * 100);
     this.open(`${this.head('What the hive knows')}
       ${sim.nextName && !sim.won ? `<p><b>${sim.attacking ? 'Now' : 'Coming next'}: ${sim.nextName}.</b> ${sim.omen?.text ?? 'Bigger than usual.'}</p>` : ''}      <p>${sim.hive.note}</p>
       <p><b>Specially bred for the next horde</b></p>${this.traits(sim.hive) || '<p>Nothing special yet.</p>'}

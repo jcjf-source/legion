@@ -210,10 +210,12 @@ export const HEART_HIT = { gun: 1, arc: 3, mortar: 6 } as const;
 // Movement costs for the flow field. Roads are cheap, which is what makes the horde follow them.
 export const PATH = { road: 10, avenue: 8, grass: 24, forest: 42, ford: 45, wallBase: 60, wallPerHp: 0.8, climb: 50 };
 
-/** Quiet days before the first siege, before the second, and before all the rest. */
-export const FIRST_SIEGE_DAYS = 7;
-export const SECOND_GAP_DAYS = 8.5;
+/** Quiet days before each of the first sieges, so there is time to settle in. After those, every gap is the last one. */
+const FIRST_GAPS = [16, 14, 13, 12, 11];
 export const SIEGE_GAP_DAYS = 10;
+export const gapDays = (survived: number) => FIRST_GAPS[survived] ?? SIEGE_GAP_DAYS;
+/** Sieges it takes before the city's waste swells the horde in full, so growing early is not punished. */
+export const WASTE_RAMP = 5;
 export const SIEGE_TIMEOUT = 220; // seconds before the last few creatures slink home
 export const STRAGGLERS = 0.1; // if more of the horde than this is left by then, it makes for the hall instead
 export const RUSH_TIME = 120; // seconds that last rush may take, so a siege always ends
@@ -224,8 +226,10 @@ export const siegeHealth = (survived: number) =>
   TOUGH.reduce((hp, [from, to, step]) => hp + step * Math.max(0, Math.min(survived, to) - from), 1);
 /** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently once the city breaks out. */
 export const HORDE = { first: 34, young: 1.26, youngUntil: 9, grown: 1.065, old: 1.01 };
+/** The first few hordes are smaller still, while a town is finding its feet. */
+const EASE = [0.5, 0.7, 0.85];
 export const siegeBase = (n: number) =>
-  Math.round(HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
+  Math.round((EASE[n - 1] ?? 1) * HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
     * Math.pow(HORDE.grown, Math.max(0, Math.min(n, BREAKOUT) - HORDE.youngUntil))
     * Math.pow(HORDE.old, Math.max(0, n - BREAKOUT)) * (n % BIG_EVERY === 0 ? BIG_SIZE : 1));
 

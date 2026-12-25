@@ -1,8 +1,8 @@
 import {
-  AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, FIRST_SIEGE_DAYS,
+  AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
-  SIEGE_GAP_DAYS, SECOND_GAP_DAYS, SIEGE_TIMEOUT, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
+  SIEGE_GAP_DAYS, SIEGE_TIMEOUT, WASTE_RAMP, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
   WEAPONS, WORK_JOBS, Z, ZONE_COST, ZONE_POWER, ZONE_REACH, idx, inside, sectorAt, sectorCentre, sectorsTouch,
   siegeBase, siegeHealth, BEASTS, CLEAN_PAY, DEBT_FLOOR, DEBT_HASTE, FOCUS, HEART_GUARD, HEART_PAUSE, HEART_PAY, HEART_REGROW, IRON, OMENS, OMEN_FROM, PRONG_EVERY, type Omen,
   RATION_LOSS, WARN_LOST, LAST_STAND, REBUILD_UPGRADES, RELIEF, RUSH_TIME, STAMPEDE, STRAGGLERS, TRIGGER, UNDO_STEPS,
@@ -185,7 +185,7 @@ export class Sim {
 
   hive: Hive = { climb: 0, shell: 0, run: 0, ground: 0, hearts: HIVE_HEARTS, heart: HEART_HP, open: false, note: 'It has not tested you yet.' };
   siege = 0; // sieges survived so far
-  nextSiege = FIRST_SIEGE_DAYS * DAY;
+  nextSiege = gapDays(0) * DAY;
   attacking = false;
   attackStart = 0;
   private spawnLeft = 0;
@@ -1082,9 +1082,12 @@ export class Sim {
 
   // ---------------------------------------------------------------- hive
 
+  /** Share that the city's waste adds to the horde. */
+  get wasteShare() { return (this.wasteTotal / 250) * Math.min(1, this.siege / WASTE_RAMP); }
+
   /** How many creatures the next siege will bring, given how much waste the city makes. */
   get nextSize() {
-    const full = Math.min(MAX_CREATURES - 200, siegeBase(this.siege + 1) * (1 + this.wasteTotal / 250));
+    const full = Math.min(MAX_CREATURES - 200, siegeBase(this.siege + 1) * (1 + this.wasteShare));
     const size = full * (this.omen?.size ?? 1) * (1 - HEART_LOSS * (HIVE_HEARTS - this.hive.hearts));
     return Math.round(Math.min(MAX_CREATURES - 200, size * (this.rage ? HEART_RAGE : 1)));
   }
@@ -1273,7 +1276,7 @@ export class Sim {
     this.attacking = false;
     this.undoSteps = [];
     this.siege++;
-    this.nextSiege = this.time + (this.rage ? HEART_PAUSE : (this.siege === 1 ? SECOND_GAP_DAYS : SIEGE_GAP_DAYS) * DAY);
+    this.nextSiege = this.time + (this.rage ? HEART_PAUSE : gapDays(this.siege) * DAY);
     this.scouted = false;
     this.prong = -1;
     this.policyLocks.clear();
