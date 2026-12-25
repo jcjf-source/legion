@@ -1,6 +1,6 @@
 import { STYLES, type StyleId } from '../view/style';
 import {
-  AGES, AVENUE_COST, CHARTERS, CLEAN_PAY, FOCUS, TOWER_UP, MAX_TOWER, DAY, N, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, Z, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, APPEAL, FARM, FIRE_MEND, FOUNDRY, type Material, type SiteKind, MARKET, SCHOOL, SERVICES, SITES, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, sectorAt, sectorCentre,
+  AGES, AVENUE_COST, CAMP_FROM, HOME_SECTOR, sectorsTouch, CHARTERS, CLEAN_PAY, FOCUS, TOWER_UP, MAX_TOWER, DAY, N, HIVE_SECTOR, KINDS, POLICIES, type PolicyId, BREAKOUT, HEART_HP, TOWER_WAVE, UNLOCK, HIVE_HEARTS, MARCH_COST, TECHS, type TechId, type Trait, type Kind, Owner, Z, SECTOR_DEFS, WEAPONS, ZONE_COST, ROAD_COST, APPEAL, FARM, FIRE_MEND, FOUNDRY, type Material, type SiteKind, MARKET, SCHOOL, SERVICES, SITES, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, sectorAt, sectorCentre,
 } from '../sim/config';
 import { isService, isSite, isZoned, type Plan, type Sim, type SimEvent, type Struct, type Tool } from '../sim/sim';
 import type { Level } from '../view/camera';
@@ -296,7 +296,7 @@ export class UI {
     }
     if (!isSite(p.tool as Kind)) return '';
     const kind = p.tool as SiteKind, share = this.host.sim.siteAt(kind, p.tiles[0].x, p.tiles[0].z);
-    return `Up to ${yields(kind, SITES[kind].perDay * share)} a day here${share >= 1.2 ? ', a rich spot' : share < 0.5 ? ', a poor spot' : ''}. `;
+    return `Up to ${yields(kind, SITES[kind].perDay * share * this.host.sim.perk(kind, p.tiles[0].x, p.tiles[0].z))} a day here${share >= 1.2 ? ', a rich spot' : share < 0.5 ? ', a poor spot' : ''}. `;
   }
 
   showPlan(p: Plan | null) {
@@ -342,10 +342,10 @@ export class UI {
       if (why) this.say(`${why}.`, 'bad'); else this.host.sound.ui('tap');
       this.refresh();
     }
-    if (a === 'claim') {
-      const s = this.sector, why = sim.claim(s);
+    if (a === 'claim' || a === 'camp') {
+      const s = this.sector, why = a === 'camp' ? sim.settle(s) : sim.claim(s);
       if (why) this.say(why, 'bad');
-      else { const [x, z] = sectorCentre(s); this.closeTray(); this.host.world.rig.goTo(x, z, 40); }
+      else { const [x, z] = sectorCentre(s); this.closeTray(); if (a === 'camp') this.setOverlay('soil'); this.host.world.rig.goTo(x, z, 40); }
     }
     if (a === 'visit') { const [x, z] = sectorCentre(this.sector); this.closeTray(); this.host.world.rig.goTo(x, z, 45); }
     if (a === 'improve') {
@@ -655,8 +655,8 @@ export class UI {
       this.lead = [x, z];
       return 'Bring towers, power and ammo within range of the heart. It heals if you leave it alone, and takes less harm during a siege.';
     }
-    const lone = sim.structs.find((s) => s?.kind === 'outpost' && sim.traffic.supplyRate(sim, s) <= 0);
-    if (lone) { this.lead = [lone.x, lone.z]; return `Your outpost in ${SECTOR_DEFS[sectorAt(lone.x, lone.z)].name} needs a road from the city.`; }
+    const lone = sim.structs.find((s) => (s?.kind === 'outpost' || s?.kind === 'camp') && sim.traffic.supplyRate(sim, s) <= 0);
+    if (lone) { this.lead = [lone.x, lone.z]; return `Your ${lone.kind === 'camp' ? 'camp' : 'outpost'} in ${SECTOR_DEFS[sectorAt(lone.x, lone.z)].name} needs a road from the city.`; }
     if (sim.claims && sim.money > 2500 && goal !== 'outpost') { this.lead = () => this.host.world.rig.setLevel('sector'); return 'You can afford an outpost. Tap here for the map, then tap a neighbouring sector.'; }
     const w = sim.want;
     {
@@ -762,6 +762,7 @@ export class UI {
     if (s.kind === 'wall') lines.push('Holds back anything that cannot climb.');
     if (s.kind === 'gate') lines.push('Lets traffic through. Weaker than a wall.');
     if (s.kind === 'hall') lines.push('If it falls, the city falls.');
+    if (s.kind === 'camp') lines.push('Lets you build mines, farms and towers in this sector, and keeps the blight out. It becomes an outpost once you can found one. Without it, everything here stands idle.');
     if (s.kind === 'outpost') lines.push('Holds this sector for you.');
     lines.push(`Condition ${Math.ceil((s.hp / s.max) * 100)}%.`);
     const tower = s.kind in WEAPONS, cost = sim.towerCost(s);
@@ -786,6 +787,17 @@ export class UI {
 
   private sectorCard(s: number): string {
     const { sim } = this.host, d = SECTOR_DEFS[s], o = sim.owners[s];
+    if (s === sim.camp && sim.claimProblem(s)) {
+      const n = sim.structs.filter((t) => t && isSite(t.kind) && sectorAt(t.x, t.z) === s).length;
+      return `<div class="info" style="padding:2px 4px"><header><h2>${d.name}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
+        <p>Your mining camp, with ${n || 'no'} ${n === 1 ? 'site' : 'sites'}. ${d.trait}. ${sim.claimProblem(s)}.</p><div class="actions"><button class="btn" data-do="visit">Go there</button></div></div>`;
+    }
+    // Before outposts open, one small camp can go next door.
+    if (o === Owner.None && s !== sim.camp && !sim.claims && !sim.won && sectorsTouch(s, HOME_SECTOR)) {
+      const no = sim.campProblem(s), { cost, road } = sim.campPlan(s);
+      return `<div class="info" style="padding:2px 4px"><header><h2>${d.name}</h2><button data-do="close" aria-label="Close">${icon('close')}</button></header>
+        <p>Unclaimed. ${d.trait}. ${no ? `${no}.` : `A camp here comes with ${road.length} tiles of road, and has room for sites and towers but no homes.${sectorsTouch(s, HIVE_SECTOR) ? ' It is next to the hive.' : ''}`}</p><div class="actions"><button class="btn" data-do="camp" ${no ? 'disabled' : ''}>Set up a mining camp, ${money(cost)}</button></div></div>`;
+    }
     const why = sim.claimProblem(s);
     const state = o === Owner.City ? 'Yours.' : o === Owner.Hive ? (s === HIVE_SECTOR ? (sim.won ? 'Empty now.' : 'Home of the hive.') : 'Blighted: attacks also start here.') : 'Unclaimed.';
     const act = o === Owner.City ? '<button class="btn" data-do="visit">Go there</button>'
@@ -803,7 +815,7 @@ export class UI {
       e.hidden = false;
       e.style.opacity = String(show);
       e.style.transform = `translate(${l.x.toFixed(1)}px, ${l.y.toFixed(1)}px) translate(-50%, -50%)`;
-      const sub = o === Owner.City ? `${sim.peopleIn(l.s).toLocaleString('en')} people` : o === Owner.Hive ? (l.s === HIVE_SECTOR ? 'hive' : 'blighted') : 'unclaimed';
+      const sub = o === Owner.City ? `${sim.peopleIn(l.s).toLocaleString('en')} people` : o === Owner.Hive ? (l.s === HIVE_SECTOR ? 'hive' : 'blighted') : l.s === sim.camp ? 'mining camp' : 'unclaimed';
       const html = `${l.name}<small>${sub}</small>`;
       if (e.dataset.h !== html) { e.dataset.h = html; e.innerHTML = html; }
     }
@@ -967,6 +979,7 @@ export class UI {
     const names = [
       ...GROUPS.flatMap((g) => g.tools).filter((c) => UNLOCK[c.tool] === n).map((c) => `${c.name.toLowerCase()}s`.replace('rys', 'ries')),
       ...TOWER_WAVE.flatMap((w, level) => (w === n && level > 1 ? [`tower level ${level}${TOWER_MATERIAL[level][1] && !TOWER_MATERIAL[level - 1][1] ? ', which needs stone' : ''}`] : [])),
+      ...(n === CAMP_FROM ? ['a mining camp in a neighbouring sector'] : []),
       ...TECHS.filter((t) => t.wave === n).map((t) => `research: ${t.name.toLowerCase()}`),
     ];
     const goal = n < BREAKOUT ? `${BREAKOUT - n} more ${BREAKOUT - n === 1 ? 'siege' : 'sieges'} until you can break out of the home zone.` : n === BREAKOUT ? 'The home zone held for 25 sieges, and the land around it is open to you. Settle a neighbouring sector, and work your way to the Maw.' : '';

@@ -410,6 +410,22 @@ export function makeModels(): Models {
   dig.made('gravel', () => { for (let k = 0; k < 6; k++) dig.blob(0.62 + (hash01(k) - 0.5) * 0.44, 0.05, 0.24 + (hash01(k + 9) - 0.5) * 0.2, 0.09 + hash01(k + 5) * 0.06, 0.7, k % 2 ? 0x8f877a : 0xa39c8d, k, 0); });
   m.quarry = dig.build();
 
+  // Three canvas tents round a cooking fire, a lookout with a flag, and crates by the road
+  const tents = new Shape().box(0, 0, 0, 1.94, 0.03, 1.94, 0x8a7350);
+  for (const [x, z, w, tint] of [[-0.5, -0.5, 0.8, 0xe3d3ab], [0.42, -0.56, 0.66, 0xcdb583], [-0.56, 0.48, 0.62, 0xd9c69a]]) {
+    const h = w * 0.72, d = w * 0.62;
+    tents.quad([x - w / 2, 0.03, z + d], [x, h, z + d], [x, h, z - d], [x - w / 2, 0.03, z - d], tint).quad([x, h, z + d], [x + w / 2, 0.03, z + d], [x + w / 2, 0.03, z - d], [x, h, z - d], tint)
+      .tri([x - w / 2, 0.03, z + d], [x + w / 2, 0.03, z + d], [x, h, z + d], 0xb79c6a).tri([x + w / 2, 0.03, z - d], [x - w / 2, 0.03, z - d], [x, h, z - d], 0xb79c6a)
+      .tri([x - w * 0.14, 0.035, z + d + 0.006], [x + w * 0.14, 0.035, z + d + 0.006], [x, h * 0.72, z + d + 0.006], 0x2a211a);
+  }
+  tents.prism(0.06, 0.03, 0.2, 0.13, 0.12, 0.05, 8, 0x6f6a62).prism(0.06, 0.07, 0.2, 0.07, 0, 0.16, 5, 0xff8a2a, 0xff8a2a, -3);
+  for (const [x, z] of [[0.42, 0.36], [0.82, 0.36], [0.42, 0.76], [0.82, 0.76]]) tents.box(x, 0.03, z, 0.05, 0.95, 0.05, 0x6b4629);
+  tents.box(0.62, 0.95, 0.56, 0.54, 0.05, 0.54, 0x8f6540).box(0.62, 1.0, 0.8, 0.54, 0.16, 0.03, 0x7a5434).box(0.62, 1.0, 0.32, 0.54, 0.16, 0.03, 0x7a5434).box(0.37, 1.0, 0.56, 0.03, 0.16, 0.5, 0x7a5434).box(0.87, 1.0, 0.56, 0.03, 0.16, 0.5, 0x7a5434)
+    .prism(0.62, 1.35, 0.56, 0.44, 0, 0.26, 4, 0xcdb583).box(0.42, 1.0, 0.36, 0.03, 0.36, 0.03, 0x6b4629).box(0.82, 1.0, 0.76, 0.03, 0.36, 0.03, 0x6b4629).prism(0.62, 1.6, 0.56, 0.015, 0.012, 0.5, 4, C.steelDark)
+    .quad([0.62, 1.86, 0.56], [0.95, 1.88, 0.56], [0.95, 2.05, 0.56], [0.62, 2.08, 0.56], C.mustard).quad([0.95, 1.88, 0.56], [0.62, 1.86, 0.56], [0.62, 2.08, 0.56], [0.95, 2.05, 0.56], C.mustard)
+    .box(0, 0.03, 0.76, 0.2, 0.18, 0.2, 0x7a5434).box(0.02, 0.21, 0.76, 0.16, 0.14, 0.16, 0x8f6540).prism(-0.18, 0.03, 0.8, 0.08, 0.08, 0.2, 8, 0x5d6b74);
+  m.camp = tents.build();
+
   // A headframe with its winding wheel, an engine shed, and rust-red ore in a cart and a heap
   const shaft = new Shape().box(0, 0, 0, 1.94, 0.05, 1.94, 0x6f6154).box(-0.4, 0.05, -0.36, 0.8, 0.14, 0.8, 0x857c6c).box(-0.4, 0.06, -0.36, 0.56, 0.14, 0.56, 0x15110f);
   for (const [x, z] of [[-0.7, -0.66], [-0.1, -0.66], [-0.7, -0.06], [-0.1, -0.06]]) {
@@ -651,7 +667,7 @@ function mortarBarrel(): THREE.BufferGeometry {
 }
 
 export const SINGLE_MODELS: Partial<Record<Kind, string[]>> = {
-  hall: ['hall'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], depot: ['depot'], gate: ['gate'],
+  hall: ['hall'], camp: ['camp'], outpost: ['outpost'], turbine: ['turbine'], coal: ['coal'], depot: ['depot'], gate: ['gate'],
   mine: ['mine'], farm: ['farm'], foundry: ['foundry'], sawmill: ['sawmill'], quarry: ['quarry'], warehouse: ['warehouse'], park: ['park'], fire: ['fire'], clinic: ['clinic'], school: ['school'], market: ['market'],
   gun: ['gun'], arc: ['arc'], mortar: ['mortar'],
 };

@@ -1,6 +1,6 @@
 import {
   APPEAL, APPEAL_TAX, FARM, FOUNDRY, type Material, FIRE_MEND, FORAGE, GORGE, LANDMARK_APPEAL, LANDMARK_PAY, MARKET, PARK_SOAK, SCHOOL, SERVICES, type ServiceKind, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
-  AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
+  AGES, CAMP_FROM, PERK_YIELD, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
   SIEGE_GAP_DAYS, SIEGE_TIMEOUT, WASTE_RAMP, T, TAX, TECHS, TILES, TOWER_UP, type TechId, type Trait,
@@ -165,6 +165,8 @@ const NO_LAND: Record<SiteKind, string> = {
   sawmill: 'There are no free woods in reach here', quarry: 'There is no free rock in reach here',
   mine: 'There is no ore in reach here', farm: 'There is no fertile ground in reach here',
 };
+/** What may be built at a mining camp. It is a place of work, not a town. */
+const CAMP_TOOLS = new Set<Tool | Kind>(['road', 'avenue', 'wall', 'stonewall', 'gate', 'clear', 'turbine', 'depot', 'warehouse', 'sawmill', 'quarry', 'mine', 'farm', 'gun', 'arc', 'mortar']);
 export const isSite = (k: Kind): k is SiteKind => k in SITES;
 
 export class Sim {
@@ -251,6 +253,8 @@ export class Sim {
   crops = 0;
   /** Ore seams and fertile ground. */
   soil = new Uint8Array(TILES);
+  /** The sector with the mining camp in it, or -1. */
+  camp = -1;
   /** Tiles that farms have under the plough. */
   fields = new Set<number>();
   /** Materials a day that are reaching a store. */
@@ -347,6 +351,7 @@ export class Sim {
       id, kind, x, z, size: def.size, hp: max, max, level, net: -1, power: 0, cool: 0, aim: hash01(id) * 6.28, ammo: 1,
     };
     this.structs.push(s);
+    if (kind === 'camp') this.camp = sectorAt(x, z);
     for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(x + dx, z + dz)] = id + 1;
     this.touch();
     return s;
@@ -374,6 +379,7 @@ export class Sim {
   }
 
   private removeStruct(s: Struct) {
+    if (s.kind === 'camp') this.camp = -1;
     for (let dz = 0; dz < s.size; dz++) for (let dx = 0; dx < s.size; dx++) this.at[idx(s.x + dx, s.z + dz)] = 0;
     this.structs[s.id] = null;
     this.touch();
@@ -437,7 +443,7 @@ export class Sim {
       for (const [x, z] of line) {
         if (!inside(x, z)) continue;
         const i = idx(x, z), t = this.terrain[i], s = this.structAt(x, z);
-        const bad = this.groundProblem(x, z);
+        const bad = this.groundProblem(x, z, tool);
         if (!walling) {
           if (this.road[i] >= lay) add(x, z, '', 0);
           else if (this.road[i]) add(x, z, '', AVENUE_COST - ROAD_COST);
@@ -475,7 +481,7 @@ export class Sim {
             continue;
           }
           if (this.road[i] || (s && !isZoned(s.kind)) || this.terrain[i] === T.Water || this.terrain[i] === T.Ford) continue;
-          const bad = this.groundProblem(x, z);
+          const bad = this.groundProblem(x, z, tool);
           if (bad) add(x, z, bad, 0);
           else if (this.roadNear(x, z) < 0) add(x, z, 'Zones must be within 2 tiles of a road', 0);
           else if (this.zone[i] !== want) add(x, z, '', ZONE_COST);
@@ -493,7 +499,7 @@ export class Sim {
         const x = ox + dx, z = oz + dz;
         if (!inside(x, z)) { problem ||= 'Off the edge of the map'; continue; }
         const i = idx(x, z), s = this.structAt(x, z);
-        problem ||= this.groundProblem(x, z);
+        problem ||= this.groundProblem(x, z, tool);
         if (this.terrain[i] === T.Water || this.terrain[i] === T.Ford) problem ||= 'Needs dry land';
         if (this.road[i]) problem ||= 'A road is in the way';
         if (s && !isZoned(s.kind)) problem ||= 'A building is in the way';
@@ -545,7 +551,16 @@ export class Sim {
   siteOf(s: Struct): number { return isSite(s.kind) ? siteShare(s.kind, this.worked.get(s.id) ?? 0) : 0; }
 
   /** What a site brings to the stores in a day, or earns if it is a farm, with its power and the length and state of the road there. */
-  brings(s: Struct): number { return isSite(s.kind) ? SITES[s.kind].perDay * this.siteOf(s) * s.power * this.traffic.haulRate(this, s) : 0; }
+  brings(s: Struct): number { return isSite(s.kind) && this.held(sectorAt(s.x, s.z)) ? SITES[s.kind].perDay * this.siteOf(s) * s.power * this.traffic.haulRate(this, s) * this.perk(s.kind, s.x, s.z) : 0; }
+
+  /** Whether the city or its camp still holds a sector. Sites left behind in one that is lost stand idle. */
+  private held(s: number) { return this.owners[s] === Owner.City || s === this.camp; }
+
+  /** How much better a site does for being in the right sector. */
+  perk(kind: SiteKind, x: number, z: number): number {
+    const { perk } = SECTOR_DEFS[sectorAt(x, z)];
+    return (perk === 'ore' && kind === 'mine') || (perk === 'farm' && kind === 'farm') ? PERK_YIELD : 1;
+  }
 
   /** Most of each material that the city can keep. */
   get room(): number { return STORE.hall + this.structs.filter((s) => s?.kind === 'warehouse').length * STORE.warehouse; }
@@ -598,14 +613,15 @@ export class Sim {
     return '';
   }
 
-  private groundProblem(x: number, z: number): string {
+  private groundProblem(x: number, z: number, what: Tool | Kind = 'road'): string {
     if (this.terrain[idx(x, z)] === T.Mountain) return 'Too steep to build on';
     const s = sectorAt(x, z);
     if (s === HIVE_SECTOR && this.hive.open && this.owners[s] !== Owner.City) {
       const [hx, hz] = sectorCentre(s);
       return Math.hypot(x + 0.5 - hx, z + 0.5 - hz) < HEART_ROOM ? 'Too close to the heart' : '';
     }
-    if (this.owners[s] !== Owner.City) return this.siege < BREAKOUT && !this.won ? `The city cannot spread until it has survived siege ${BREAKOUT}` : `Claim ${SECTOR_DEFS[s].name} before building there`;
+    if (s === this.camp && this.owners[s] !== Owner.City) return CAMP_TOOLS.has(what) ? '' : 'A mining camp has room for sites, towers, walls, wind turbines and stores, but not for a town';
+    if (this.owners[s] !== Owner.City) return this.siege >= CAMP_FROM && this.siege < BREAKOUT && this.camp < 0 && sectorsTouch(s, HOME_SECTOR) ? `Set up a mining camp in ${SECTOR_DEFS[s].name} before building there` : this.siege < BREAKOUT && !this.won ? `The city cannot spread until it has survived siege ${BREAKOUT}` : `Claim ${SECTOR_DEFS[s].name} before building there`;
     return '';
   }
 
@@ -759,7 +775,7 @@ export class Sim {
   }
 
   claimCost(s: number) {
-    return KINDS.outpost.cost * (this.owners[s] === Owner.Hive ? 2 : 1);
+    return KINDS.outpost.cost * (this.owners[s] === Owner.Hive ? 2 : 1) - (s === this.camp ? KINDS.camp.cost : 0);
   }
 
   /** Outposts the city may still found. */
@@ -802,6 +818,75 @@ export class Sim {
     this.undoSteps = [];
     this.refresh();
     this.say(burned ? `The blight in ${SECTOR_DEFS[s].name} has been burned out.` : `${SECTOR_DEFS[s].name} is yours. Run a road to it.`, 'good');
+    return '';
+  }
+
+  /** Why a mining camp cannot go in a sector now, or ''. */
+  campProblem(s: number): string {
+    if (this.held(s)) return 'Already yours';
+    if (this.owners[s] === Owner.Hive) return 'The hive holds it';
+    if (this.siege < CAMP_FROM) return `A mining camp can go here after siege ${CAMP_FROM}`;
+    if (this.camp >= 0) return `Your camp is in ${SECTOR_DEFS[this.camp].name}, and you can only run one`;
+    if (!this.owners.some((o, k) => o === Owner.City && sectorsTouch(k, s))) return 'Too far away for a camp';
+    if (this.attacking) return 'Settlers will not leave during an attack';
+    const { cost } = this.campPlan(s);
+    return this.money < cost ? `Needs $${cost.toLocaleString('en')}` : '';
+  }
+
+  /** The cheapest road from a new camp to the city, and what the two cost together. */
+  campPlan(s: number): { cost: number; road: number[] } {
+    const [cx, cz] = sectorCentre(s), start = idx(cx, cz + 1), hall = this.structs.find((o) => o?.kind === 'hall')!;
+    const goal = this.net[this.roadNear(hall.x, hall.z, hall.size)], best = new Map<number, number>(), from = new Map<number, number>(), queue: number[][] = [];
+    const push = (state: number, cost: number, prev: number) => {
+      if (cost >= (best.get(state) ?? Infinity)) return;
+      best.set(state, cost);
+      from.set(state, prev);
+      (queue[cost] ??= []).push(state);
+    };
+    // A state is a tile and the way the road is heading, because a bend costs a little more than a straight.
+    for (let d = 0; d < 4; d++) push(start * 4 + d, 0, -1);
+    for (let cost = 0; cost < queue.length; cost++) {
+      for (const state of queue[cost] ?? []) {
+        if (best.get(state)! < cost) continue;
+        const i = state >> 2, x = i % N, z = (i / N) | 0;
+        if (this.road[i] && this.net[i] === goal) {
+          const road: number[] = [];
+          let price = KINDS.camp.cost;
+          for (let k = state; k >= 0; k = from.get(k)!) {
+            const t = k >> 2;
+            if (this.road[t]) continue;
+            road.push(t);
+            price += this.terrain[t] === T.Water || this.terrain[t] === T.Ford ? BRIDGE_COST : ROAD_COST;
+          }
+          return { cost: price, road };
+        }
+        for (let d = 0; d < 4; d++) {
+          const nx = x + DX[d], nz = z + DZ[d], j = nz * N + nx;
+          if (!inside(nx, nz) || this.at[j] || this.terrain[j] === T.Mountain || !(this.owners[sectorAt(nx, nz)] === Owner.City || sectorAt(nx, nz) === s)) continue;
+          const wet = this.terrain[j] === T.Water || this.terrain[j] === T.Ford;
+          push(j * 4 + d, cost + (this.road[j] ? 1 : wet ? BRIDGE_COST : ROAD_COST) + (this.zone[j] ? 40 : 0) + (d === (state & 3) ? 0 : 6), state);
+        }
+      }
+    }
+    return { cost: KINDS.camp.cost, road: [] };
+  }
+
+  /** Sets up a mining camp, with a road home. Returns a reason if it cannot. */
+  settle(s: number): string {
+    const problem = this.campProblem(s);
+    if (problem) return problem;
+    const { cost, road } = this.campPlan(s), [x, z] = sectorCentre(s);
+    this.money -= cost;
+    for (let dz = -1; dz <= 0; dz++) for (let dx = -1; dx <= 0; dx++) {
+      const old = this.structAt(x + dx, z + dz);
+      if (old) this.removeStruct(old);
+      this.road[idx(x + dx, z + dz)] = this.zone[idx(x + dx, z + dz)] = 0;
+    }
+    for (const i of road) { this.road[i] = 1; this.zone[i] = 0; }
+    this.addStruct('camp', x - 1, z - 1);
+    this.undoSteps = [];
+    this.refresh();
+    this.say(`The camp in ${SECTOR_DEFS[s].name} is up${road.length ? ', with a road home' : '. Run a road to it'}. Build mines and farms around it, and guard them.`, 'good');
     return '';
   }
 
@@ -1068,7 +1153,7 @@ export class Sim {
         const s = this.structAt(l.x + dx, l.z + dz);
         if ((s && !isZoned(s.kind)) || (this.road[idx(l.x + dx, l.z + dz)] && l.kind !== 'gate')) return false;
       }
-    return !this.groundProblem(l.x, l.z);
+    return !this.groundProblem(l.x, l.z, l.kind);
   }
 
   /** Puts back defences and power lost in earlier attacks, as far as the money goes. */
@@ -1593,6 +1678,7 @@ export class Sim {
     this.gorged = this.siege < GORGE.after ? 0 : GORGE.most * Math.max(0, Math.min(1, (this.tally.lost - GORGE.from) / GORGE.per));
     if (beaten && !this.tally.lost) this.feats.add('clean');
     this.warn(this.tally.lost);
+    if (this.siege === CAMP_FROM && this.camp < 0) this.say('You can now run one mining camp in a neighbouring sector. Open the map and tap one.', 'good');
     if (this.siege === BREAKOUT - 1) this.say('One more siege stands between you and the open map. The hive is sending twice the usual breakers to stop you.', 'bad');
     if (this.siege === BREAKOUT) this.say('You have broken out! Your first outpost can now be founded in a neighbouring sector.', 'good');
     else if (this.siege > BREAKOUT && (this.siege - BREAKOUT) % CLAIM_EVERY === 0 && this.claims) this.say('The city can found another outpost.', 'good');
@@ -1652,7 +1738,7 @@ export class Sim {
   private spreadBlight() {
     const open: number[] = [];
     for (let s = 0; s < this.owners.length; s++)
-      if (this.owners[s] === Owner.None && this.nests().some((h) => sectorsTouch(h, s))) open.push(s);
+      if (this.owners[s] === Owner.None && s !== this.camp && this.nests().some((h) => sectorsTouch(h, s))) open.push(s);
     if (!open.length) return;
     const s = open[this.rng.int(open.length)];
     this.owners[s] = Owner.Hive;
@@ -1904,7 +1990,8 @@ export class Sim {
       const at = sectorAt(s.x, s.z);
       this.owners[at] = Owner.None;
       this.say(`The outpost in ${SECTOR_DEFS[at].name} has fallen. You have lost the sector.`, 'bad');
-    } else if (!isZoned(s.kind)) this.lost.push({ kind: s.kind, x: s.x, z: s.z, level: s.level });
+    } else if (s.kind === 'camp') this.say(`The mining camp in ${SECTOR_DEFS[sectorAt(s.x, s.z)].name} has fallen, and everything there stands idle.`, 'bad');
+    else if (!isZoned(s.kind)) this.lost.push({ kind: s.kind, x: s.x, z: s.z, level: s.level });
   }
 
   /** Swaps the last creature into the gap so the arrays stay packed. */

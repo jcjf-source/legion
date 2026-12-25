@@ -14,7 +14,7 @@ export const enum Z { None, Home, Shop, Work }
 export const enum Owner { None, City, Hive }
 
 export type Kind =
-  | 'hall' | 'outpost' | 'home' | 'shop' | 'work'
+  | 'hall' | 'outpost' | 'camp' | 'home' | 'shop' | 'work'
   | 'turbine' | 'coal' | 'depot' | SiteKind | 'warehouse' | 'foundry' | ServiceKind | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
 
 export interface KindDef {
@@ -34,6 +34,7 @@ export interface KindDef {
 
 export const KINDS: Record<Kind, KindDef> = {
   hall: { name: 'City hall', size: 3, hp: 1800, cost: 0, upkeep: 0, supply: 8, lure: 0, stores: true },
+  camp: { name: 'Mining camp', size: 2, hp: 700, cost: 600, upkeep: 8, supply: 10, lure: 260, stores: true },
   outpost: { name: 'Outpost', size: 2, hp: 900, cost: 1200, upkeep: 15, supply: 6, lure: 60, stores: true },
   home: { name: 'Homes', size: 1, hp: 90, cost: 0, upkeep: 0, lure: 160 },
   shop: { name: 'Shops', size: 1, hp: 90, cost: 0, upkeep: 0, lure: 160 },
@@ -256,6 +257,10 @@ export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mort
 export const BREAKOUT = 25;
 /** After that, one more outpost is allowed for every few sieges survived. */
 export const CLAIM_EVERY = 3;
+/** Sieges to survive before one small camp can go in a neighbouring sector, long before outposts. */
+export const CAMP_FROM = 8;
+/** Mines and farms do this much better in a sector known for ore or for fertile ground. */
+export const PERK_YIELD = 1.5;
 /** The hive takes a new sector after these sieges, which opens a second and third front on the home zone. */
 export const BLIGHT_AT = [9, 17];
 /** Once the city has broken out, it spreads again this often. */
@@ -318,14 +323,14 @@ export const siegeBase = (n: number) =>
 export interface SectorDef { name: string; trait: string; perk: 'none' | 'wind' | 'ore' | 'farm' }
 export const SECTOR_DEFS: SectorDef[] = [
   { name: 'Highmoor', trait: 'Windy: turbines make double power', perk: 'wind' },
-  { name: 'Stonecut', trait: 'Ore: industry pays 50% more', perk: 'ore' },
+  { name: 'Stonecut', trait: 'Ore: mines and industry make 50% more', perk: 'ore' },
   { name: 'The Maw', trait: 'Home of the hive', perk: 'none' },
-  { name: 'Barleyfield', trait: 'Fertile: homes hold 25% more people', perk: 'farm' },
+  { name: 'Barleyfield', trait: 'Fertile: farms earn 50% more, and homes hold 25% more people', perk: 'farm' },
   { name: 'Homeground', trait: 'Your first town', perk: 'none' },
   { name: 'Redwater', trait: 'River crossing: every eastern attack passes through', perk: 'none' },
   { name: 'Galehead', trait: 'Windy: turbines make double power', perk: 'wind' },
-  { name: 'Greenhollow', trait: 'Fertile: homes hold 25% more people', perk: 'farm' },
-  { name: 'Ashfall', trait: 'Ore: industry pays 50% more', perk: 'ore' },
+  { name: 'Greenhollow', trait: 'Fertile: farms earn 50% more, and homes hold 25% more people', perk: 'farm' },
+  { name: 'Ashfall', trait: 'Ore: mines and industry make 50% more', perk: 'ore' },
 ];
 export const HOME_SECTOR = 4;
 export const HIVE_SECTOR = 2;

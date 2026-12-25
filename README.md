@@ -43,6 +43,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **Ore and farms.** Every sector has rust-red ore seams and dark, fertile ground, with the richest patches further from the hall. The ore and farm sectors have three of their kind.
   - A farm earns steady money and raises the appeal of homes near it.
   - A mine digs ore. A foundry uses 4 a day to make guns and mortars hit 25% harder, and two foundries count. Nothing has to be paid for in ore, and the hive ignores farms.
+- **A mining camp** can go in one neighbouring sector from siege 8, long before outposts open at siege 25. It comes with a road home, and has room for sites, towers, walls and wind turbines, but no homes. Mines do 50% better in ore sectors, and farms in fertile ones. A camp keeps the blight out of its sector, and founding an outpost there later costs less.
 - **City services** open as the town grows, from 250 people. A park, fire station or clinic raises the appeal of the homes it reaches, and homes with more appeal pay more. Shops raise it too, and pollution lowers it.
   - Parks also soak up waste, fire stations mend buildings during a siege, and homes lost near a clinic fill up again afterwards.
   - A school makes research 15% cheaper, and a market buys and sells timber and stone.

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, FARM, FOUNDRY, SITES, type SiteKind, idx, sectorCentre } from '../src/sim/config';
+import { CAMP_FROM, AVENUE_COST, BREAKOUT, BREEDS, Breed, CHARTER, CLAIM_EVERY, CLEAN_PAY, DAY, DEBT_FLOOR, FOCUS, HEART_HP, HEART_PAUSE, HEART_PAY, N, OMENS, PRONG_EVERY, RUSH_TIME, SIEGE_TIMEOUT, T, TOWER_UP, UNDO_STEPS, HIVE_HEARTS, HIVE_SECTOR, KINDS, ROAD_COST, HOME_SECTOR, Owner, SECTORS, TRADE, FARM, FOUNDRY, SITES, type SiteKind, idx, sectorCentre } from '../src/sim/config';
 import { UNREACHED } from '../src/sim/flow';
 import { GOALS } from '../src/sim/goals';
 import { Sim, isZoned, type Struct } from '../src/sim/sim';
@@ -1046,6 +1046,82 @@ describe('ore and farms', () => {
     run(g, 1.1);
     expect(g.shot).toBe(1);
     expect(g.ore).toBe(0);
+  });
+});
+
+describe('the mining camp', () => {
+  const ready = (seed = 7) => { const g = new Sim(seed); g.siege = CAMP_FROM; g.money = 1e5; return g; };
+  const [cx, cz] = sectorCentre(1);
+
+  test('one can go next door from siege 8, on any map, with a road that reaches the hall', { timeout: 30000 }, () => {
+    const g = new Sim(7);
+    g.money = 1e5;
+    expect(g.settle(1)).toContain(`after siege ${CAMP_FROM}`);
+    for (let seed = 1; seed <= 12; seed++) for (const s of [1, 3, 5, 7]) {
+      const t = ready(seed), was = t.money, { cost, road } = t.campPlan(s);
+      expect(t.settle(s), `sector ${s} on ${seed}`).toBe('');
+      expect(was - t.money).toBe(cost);
+      expect(road.length).toBeGreaterThan(20);
+      const camp = find(t, 'camp')[0];
+      expect(camp.net).toBe(find(t, 'hall')[0].net);
+      expect(t.settle(s === 1 ? 3 : 1)).toContain('only run one');
+    }
+    expect(ready().settle(0)).toContain('Too far');
+    expect(ready().settle(HIVE_SECTOR)).toContain('hive');
+  });
+
+  test('it has room for sites and towers, but not for a town', () => {
+    const g = ready();
+    expect(g.plan('gun', cx + 3, cz, cx + 3, cz).why).toContain('mining camp');
+    g.settle(1);
+    expect(build(g, 'gun', cx + 2, cz + 1)).toBe('');
+    expect(g.plan('zoneHome', cx + 2, cz + 2, cx + 3, cz + 3).why).toContain('not for a town');
+    g.peak = 5000;
+    expect(g.plan('park', cx + 2, cz + 2, cx + 2, cz + 2).why).toContain('not for a town');
+    expect(g.plan('gun', ...sectorCentre(3), ...sectorCentre(3)).tiles[0].ok).toBe(false);
+  });
+
+  test('mines do better where the ground is known for ore, and stand idle once the camp falls', () => {
+    const g = ready();
+    g.settle(1);
+    let at: number[] | null = null;
+    for (let z = cz - 20; z < cz + 20 && !at; z++) for (let x = cx - 20; x < cx + 20 && !at; x++) {
+      const way = g.plan('road', cx, cz + 1, x + 2, z + 2);
+      if (g.siteAt('mine', x, z) > 0.5 && !way.why && !way.tiles.some((t) => t.x >= x && t.x < x + 2 && t.z >= z && t.z < z + 2)) at = [x, z];
+    }
+    build(g, 'road', cx, cz + 1, at![0] + 2, at![1] + 2);
+    expect(g.apply(g.plan('mine', at![0], at![1], at![0], at![1]))).toBe('');
+    run(g, 2);
+    const mine = find(g, 'mine')[0];
+    expect(g.perk('mine', mine.x, mine.z)).toBe(1.5);
+    expect(g.brings(mine)).toBeGreaterThan(1);
+    const again = Sim.load(JSON.parse(JSON.stringify(g.save())));
+    expect(again.camp).toBe(1);
+    (g as any).hurt(find(g, 'camp')[0], 1e9);
+    expect(g.camp).toBe(-1);
+    expect(g.brings(mine)).toBe(0);
+    expect(g.over).toBe(false);
+    expect(g.settle(1)).toBe('');
+  });
+
+  test('blight stays out of its sector, and it turns into an outpost for the difference in price', () => {
+    for (let k = 0; k < 8; k++) {
+      const g = ready();
+      g.settle(1);
+      for (let n = 0; n <= k; n++) g.rng.next();
+      (g as any).spreadBlight();
+      expect(g.owners[1]).toBe(Owner.None);
+      expect(g.owners.filter((o) => o === Owner.Hive).length).toBe(2);
+    }
+    const g = ready();
+    g.settle(1);
+    g.siege = BREAKOUT;
+    const was = g.money;
+    expect(g.claim(1)).toBe('');
+    expect(was - g.money).toBe(KINDS.outpost.cost - KINDS.camp.cost);
+    expect(g.camp).toBe(-1);
+    expect(g.owners[1]).toBe(Owner.City);
+    expect(find(g, 'camp').length).toBe(0);
   });
 });
 

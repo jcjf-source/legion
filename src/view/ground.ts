@@ -378,13 +378,14 @@ export class Ground {
     if (sim.fields !== this.ploughed) { this.ploughed = sim.fields; this.paintSoil(); changed = true; }
     if (changed) this.map.needsUpdate = this.splat.needsUpdate = this.free.needsUpdate = true;
 
-    const owners = sim.owners.join();
+    const owners = `${sim.owners.join()} ${sim.camp}`;
     if (owners === this.ownerKey) return;
     this.ownerKey = owners;
     const op = this.owner.image.data as Uint8Array;
     sim.owners.forEach((o, i) => {
       if (o === Owner.City) put(op, i, 0x4fc7a8, 0.2);
       else if (o === Owner.Hive) put(op, i, 0xb02462, 0.42);
+      else if (i === sim.camp) put(op, i, 0xe0a63a, 0.16);
       else put(op, i, 0x1c2a3a, 0.4); // Nobody's land sits back, so your own stands out.
     });
     this.owner.needsUpdate = true;
@@ -411,7 +412,7 @@ export class Ground {
     const { sim } = this, k = sim.terrain[i], px = this.map.image.data as Uint8Array, d = this.splat.image.data as Uint8Array;
     if (s) {
       const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
-        : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? 0x4c4740 : 0x6e4a2a) : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
+        : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? 0x4c4740 : 0x6e4a2a) : s.kind === 'hall' || s.kind === 'outpost' || s.kind === 'camp' ? 0xffffff
         : s.kind === 'park' ? 0x3f8f45 : s.kind === 'fire' ? 0xd2452f : s.kind === 'clinic' ? 0xe8f3f2 : s.kind === 'school' ? 0xd8903a : s.kind === 'market' ? 0x8b5fb0
         : s.kind === 'depot' || s.kind === 'warehouse' ? 0x8a6a3c : s.kind === 'sawmill' ? 0xa8652c : s.kind === 'quarry' ? 0xb9b2a4 : s.kind === 'mine' ? 0xa8512c : s.kind === 'farm' ? 0xc9a53f : s.kind === 'foundry' ? 0x6a3a30
         : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;

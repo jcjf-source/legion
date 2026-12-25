@@ -1,4 +1,4 @@
-import { SERVICES, BREAKOUT, HIVE_HEARTS, HOME_SECTOR, MARCH_COST, Owner, TECHS } from './config';
+import { CAMP_FROM, SERVICES, BREAKOUT, HIVE_HEARTS, HOME_SECTOR, MARCH_COST, Owner, TECHS } from './config';
 import type { Sim, Struct, Tool } from './sim';
 
 /** Things a player has done that leave no other trace in the town. */
@@ -70,6 +70,8 @@ export const GOALS: Goal[] = [
     progress: (g) => count(g, 10, (s) => (s.kind === 'wall' || s.kind === 'gate') && s.level > 1) },
   { id: 'warehouse', name: 'Store more', text: 'Build a warehouse, so there is room for what you need next.', reward: 500, lead: { tool: 'warehouse' }, from: 7, until: 22,
     progress: (g) => count(g, 1, (s) => s.kind === 'warehouse') },
+  { id: 'camp', name: 'Set up a mining camp', text: 'Tap a neighbouring sector on the map. One camp can go in early.', reward: 800, lead: 'map', from: CAMP_FROM, until: BREAKOUT,
+    progress: (g) => flag(g.camp >= 0 || g.owners.some((o, s) => o === Owner.City && s !== HOME_SECTOR)) },
   { id: 'mine', name: 'Strike ore', text: 'Build a mine on a rust-red seam. A foundry can use it.', reward: 600, lead: { tool: 'mine' }, from: 8, until: 24,
     progress: (g) => count(g, 1, (s) => s.kind === 'mine') },
   { id: 'foundry', name: 'Cast better shells', text: 'A foundry uses ore to make guns and mortars hit harder.', reward: 800, lead: { tool: 'foundry' }, from: 8, until: 28,
