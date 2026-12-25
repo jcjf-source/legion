@@ -43,9 +43,9 @@ export const KINDS: Record<Kind, KindDef> = {
   depot: { name: 'Ammo depot', size: 2, hp: 500, cost: 700, upkeep: 12, power: 1, lure: 90, stores: true },
   sawmill: { name: 'Sawmill', size: 2, hp: 340, cost: 500, upkeep: 8, power: 2, lure: 180 },
   quarry: { name: 'Quarry', size: 2, hp: 480, cost: 900, upkeep: 14, power: 3, lure: 180 },
-  mine: { name: 'Mine', size: 2, hp: 480, cost: 1400, upkeep: 18, power: 4, lure: 180 },
-  farm: { name: 'Farm', size: 2, hp: 300, cost: 700, upkeep: 10, power: 1, lure: 180 },
-  foundry: { name: 'Foundry', size: 2, hp: 560, cost: 2200, upkeep: 30, power: 6, waste: 6, lure: 150 },
+  mine: { name: 'Mine', size: 2, hp: 480, cost: 1400, upkeep: 18, power: 4, lure: 300 },
+  farm: { name: 'Farm', size: 2, hp: 300, cost: 700, upkeep: 10, power: 1 },
+  foundry: { name: 'Foundry', size: 2, hp: 560, cost: 2200, upkeep: 20, power: 6, waste: 6, lure: 150 },
   warehouse: { name: 'Warehouse', size: 2, hp: 500, cost: 600, upkeep: 6, lure: 90 },
   park: { name: 'Park', size: 1, hp: 120, cost: 150, upkeep: 2 },
   fire: { name: 'Fire station', size: 2, hp: 520, cost: 900, upkeep: 20, power: 2, lure: 150 },
@@ -81,7 +81,7 @@ export const SITES: Record<SiteKind, { ground: number; radius: number; need: num
   farm: { ground: Soil.Fertile, radius: 3.8, need: 26, best: 1.4, perDay: 110 },
 };
 /** Ore that a foundry uses in a day, how much harder guns and mortars hit for each one that has enough, and how many count. */
-export const FOUNDRY = { ore: 4, hit: 0.15, most: 2 };
+export const FOUNDRY = { ore: 4, hit: 0.25, most: 2 };
 /** How far a farm's fresh food reaches, and what it adds to a home's appeal. */
 export const FARM = { radius: 7, appeal: 0.15 };
 // ---- City services. Each covers the ground around it, and opens once the city has grown.

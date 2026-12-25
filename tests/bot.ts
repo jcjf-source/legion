@@ -48,7 +48,8 @@ export class Bot {
     if (g.rebuildCost && this.opts.defend && (!this.saving || g.rebuildCost < g.money * 0.4)) g.rebuild();
     this.plug();
     this.relink();
-    if (g.supply < g.demandPower + 6) this.place(g.money > 2600 && !g.charters.has('grids') ? 'coal' : 'turbine', hx - 14, hz + 10, 40);
+    // More than any upgrade waits for, or it could sit on its money for ever.
+    if (g.supply < g.demandPower + 10) this.place(g.money > 2600 && !g.charters.has('grids') ? 'coal' : 'turbine', hx - 14, hz + 10, 40);
     // A tower whose street has been cut off gets a turbine of its own.
     const dark = g.structs.find((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 } && s.power <= 0);
     if (dark && g.money > 400) this.place('turbine', dark.x, dark.z, 5);
@@ -233,7 +234,7 @@ export class Bot {
       if (g.roadNear(at.x, at.z, 2) < 0) this.join((at.z + 2) * N + at.x);
       if (g.apply(g.plan(kind, at.x, at.z, at.x, at.z))) this.place(kind, at.x, at.z, 4);
     }
-    if (!few && !process.env.NOORE && g.siege >= 8 && g.money > 3500 && g.supply > g.demandPower + 8 && g.haul.ore > 3 && have('foundry') < (g.siege < 14 ? 1 : 2)) this.place('foundry', hx + 8, hz + 8, 14);
+    if (!few && !process.env.NOORE && g.siege >= 8 && g.money > 3500 && g.supply > g.demandPower + 8 && g.haul.ore > 1.5 && have('foundry') < (g.siege < 14 ? 1 : 2)) this.place('foundry', hx + 8, hz + 8, 14);
     if (!g.locked('warehouse') && !few && g.money > 2500 && have('warehouse') < (g.siege > 14 ? 3 : 1)) this.place('warehouse', hx - 6, hz - 3, 16);
   }
 
@@ -300,6 +301,8 @@ export function play(
   seed: number, sieges: number, opts: Style, log?: (s: string) => void,
 ) {
   const g = new Sim(seed), bot = new Bot(g, opts);
+  // JITTER=<n> plays the same map with a little more money, which soon changes how everything falls out.
+  g.money += Number(process.env.JITTER ?? 0) * 40;
   let seen = 0, day = -1, second = 0, walls = 0;
   const fell: Record<string, number> = {};
   while (!g.over && !g.won && g.siege < sieges && g.time < 40000) {

@@ -42,7 +42,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - **Start a siege early** from the siege bar when you feel ready. You are paid for the days you skip.
 - **Ore and farms.** Every sector has rust-red ore seams and dark, fertile ground, with the richest patches further from the hall. The ore and farm sectors have three of their kind.
   - A farm earns steady money and raises the appeal of homes near it.
-  - A mine digs ore. A foundry uses 4 a day to make guns and mortars hit 15% harder, and two foundries count. Nothing has to be paid for in ore.
+  - A mine digs ore. A foundry uses 4 a day to make guns and mortars hit 25% harder, and two foundries count. Nothing has to be paid for in ore, and the hive ignores farms.
 - **City services** open as the town grows, from 250 people. A park, fire station or clinic raises the appeal of the homes it reaches, and homes with more appeal pay more. Shops raise it too, and pollution lowers it.
   - Parks also soak up waste, fire stations mend buildings during a siege, and homes lost near a clinic fill up again afterwards.
   - A school makes research 15% cheaper, and a market buys and sells timber and stone.
