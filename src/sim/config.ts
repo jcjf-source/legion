@@ -220,14 +220,14 @@ export const SIEGE_TIMEOUT = 220; // seconds before the last few creatures slink
 export const STRAGGLERS = 0.1; // if more of the horde than this is left by then, it makes for the hall instead
 export const RUSH_TIME = 120; // seconds that last rush may take, so a siege always ends
 /** How much tougher creatures get with each siege survived: from, to, step. */
-const TOUGH = [[0, 3, 0.18], [3, 9, 1.1], [9, BREAKOUT, 0.07], [BREAKOUT, 99, 0.05]];
+const TOUGH = [[0, 2, 0.2], [2, 4, 0.5], [4, 6, 1.1], [6, 9, 1.55], [9, BREAKOUT, 0.07], [BREAKOUT, 99, 0.05]];
 /** Health of the whole horde, in multiples of CREATURE.hp. It toughens fast at first, and slowly once numbers do the work. */
 export const siegeHealth = (survived: number) =>
   TOUGH.reduce((hp, [from, to, step]) => hp + step * Math.max(0, Math.min(survived, to) - from), 1);
 /** Horde size by siege. Doubles every few sieges until the hive has found its feet, then climbs steadily, then more gently once the city breaks out. */
 export const HORDE = { first: 34, young: 1.26, youngUntil: 9, grown: 1.065, old: 1.01 };
 /** The first few hordes are smaller still, while a town is finding its feet. */
-const EASE = [0.5, 0.7, 0.85];
+const EASE = [0.5, 0.7, 0.85, 0.95];
 export const siegeBase = (n: number) =>
   Math.round((EASE[n - 1] ?? 1) * HORDE.first * Math.pow(HORDE.young, Math.min(n, HORDE.youngUntil) - 1)
     * Math.pow(HORDE.grown, Math.max(0, Math.min(n, BREAKOUT) - HORDE.youngUntil))
