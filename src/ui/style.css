@@ -17,8 +17,13 @@ b, h2, strong { font-weight: 700; }
 #boot { position: fixed; inset: 0; margin: 0; display: grid; place-items: center; background: #cfe3e4; font-size: 22px; font-weight: 600; }
 
 #top { position: fixed; top: calc(8px + var(--safe-t)); left: 8px; right: 8px; max-width: 460px; background: var(--paper); border-radius: 12px; overflow: hidden; box-shadow: 0 2px 10px #1d2a2c33; }
-.stats { display: grid; grid-template-columns: 1.15fr 1fr 1fr; }
-.stats > div { padding: 7px 12px 6px; }
+.stats { display: grid; grid-template-columns: 1.3fr .85fr 1.1fr .8fr; }
+.stats > div { padding: 7px 8px 6px; }
+.stats > div:first-child { padding-left: 12px; }
+#stock span { display: flex; align-items: center; gap: 4px; font-size: 15px; font-weight: 700; line-height: 20px; color: var(--ink); }
+#stock em { font-style: normal; font-variant-numeric: tabular-nums; }
+#stock svg { width: 17px; height: 17px; flex: none; color: var(--dim); }
+#stock .full { color: var(--warn); }
 .stats > div + div { border-left: 1px solid var(--line); }
 .stats b { display: block; white-space: nowrap; font-size: 20px; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .stats span { font-size: 14px; color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -61,8 +66,9 @@ body.goal { --goal: 51px; }
 #speed button + button { border-left: 1px solid var(--line); }
 #speed button { font-weight: 600; font-size: 17px; }
 .panel { background: var(--paper); border-radius: 12px; box-shadow: 0 2px 10px #1d2a2c33; }
-#tools { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); overflow: hidden; }
-#tools button { display: grid; justify-items: center; gap: 1px; padding: 7px 0 6px; min-height: 56px; font-size: 14px; }
+/* Names differ in length, so each tab is as wide as it needs. */
+#tools { display: flex; overflow: hidden; }
+#tools button { flex: 1 1 auto; align-content: center; display: grid; justify-items: center; gap: 1px; padding: 7px 0 6px; min-height: 56px; font-size: 14px; }
 #tools .on { background: var(--ink); color: #fff; }
 #tray { padding: 10px; display: grid; gap: 8px; }
 .cards { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }

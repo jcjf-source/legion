@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { N, SECTOR_DEFS, sectorCentre } from '../sim/config';
+import { N, SECTOR_DEFS, T, sectorCentre } from '../sim/config';
 import type { Plan, Sim, Struct } from '../sim/sim';
 import { Buildings } from './buildings';
 import { Rig, smooth } from './camera';
@@ -250,7 +250,7 @@ export class World {
   }
 
   /** Shows what a drag would build: good tiles in white, blocked ones in red. */
-  showPlan(p: Plan | null, range = 0) {
+  showPlan(p: Plan | null, range = 0, land: number[] = []) {
     this.ghost.visible = p !== null;
     this.ring.visible = false;
     if (!p) return;
@@ -259,9 +259,15 @@ export class World {
       const c = !t.ok ? 0xe0344a : p.tool === 'clear' ? 0xff8a3c : 0xffffff;
       s.quad([t.x + 0.05, 0.06, t.z + 0.95], [t.x + 0.95, 0.06, t.z + 0.95], [t.x + 0.95, 0.06, t.z + 0.05], [t.x + 0.05, 0.06, t.z + 0.05], c);
     }
+    // The ground a sawmill or quarry would work.
+    for (const i of land) {
+      const x = i % N, z = Math.floor(i / N), y = this.sim.terrain[i] === T.Mountain ? 1.6 : 0.07;
+      s.quad([x + 0.12, y, z + 0.88], [x + 0.88, y, z + 0.88], [x + 0.88, y, z + 0.12], [x + 0.12, y, z + 0.12], 0xffc83d);
+    }
     this.ghost.geometry.dispose();
     this.ghost.geometry = s.build();
-    if (range && p.tiles.length) this.showRange(p.tiles[0].x + 0.5, p.tiles[0].z + 0.5, range);
+    const half = Math.sqrt(p.tiles.length) / 2;
+    if (range && p.tiles.length) this.showRange(p.tiles[0].x + half, p.tiles[0].z + half, range);
   }
   showRange(x: number, z: number, r: number) {
     this.ring.visible = r > 0;

@@ -1,6 +1,6 @@
-import { CHARTER, CUT_OFF_DELAY, KINDS, LANDMARK, N, ROAD_CAPACITY, SHOP_DETOUR, SHOP_JOBS, TILES, TRADE, WORK_JOBS } from './config';
+import { LORRIES, CHARTER, CUT_OFF_DELAY, KINDS, LANDMARK, N, ROAD_CAPACITY, SHOP_DETOUR, SHOP_JOBS, TILES, TRADE, WORK_JOBS } from './config';
 import { DX, DZ, FlowField, UNREACHED } from './flow';
-import type { Sim, Struct } from './sim';
+import { isSite, type Sim, type Struct } from './sim';
 
 /** Travel time on a tile compared with an empty road, from how full it is. */
 const delay = (full: number) => 1 + Math.min(5, Math.max(0, full - 0.7) * 2);
@@ -14,6 +14,8 @@ export class Traffic {
   toWork = new FlowField();
   toShop = new FlowField();
   toDepot = new FlowField();
+  toStore = new FlowField();
+  private hauling = false;
   /** 1 when everyone travels freely, falling towards 0.2 in gridlock. */
   flow = 1;
   /** Homes that cannot reach any work by road, as of the last quiet moment. */
@@ -59,6 +61,13 @@ export class Traffic {
     this.toShop.build(enter, this.none, shop, false);
     this.toDepot.build(enter, this.none, depot, false);
 
+    this.hauling = sim.structs.some((s) => s && isSite(s.kind));
+    if (this.hauling) {
+      const store = new Map<number, number>();
+      for (const s of sim.structs) if (s && (s.kind === 'hall' || s.kind === 'outpost' || s.kind === 'warehouse') && doors.has(s.id)) store.set(doors.get(s.id)!, 0);
+      this.toStore.build(enter, this.none, store, false);
+    }
+
     this.stroll(jobs.keys());
 
     fresh.fill(0);
@@ -100,6 +109,7 @@ export class Traffic {
       } else if (s.kind === 'work') go(this.toShop, shop.size > 0, WORK_JOBS[s.level] * 0.6 * civil);
       else if (d === undefined) continue;
       else if (s.kind === 'shop') fresh[d] += SHOP_JOBS[s.level] * 0.3 * civil;
+      else if (isSite(s.kind) && s.power > 0) send(d, this.toStore, LORRIES * sim.siteOf(s));
       else if (sim.usesAmmo(s) && s.ammo < 0.95) send(d, this.toDepot, 4);
     }
     // Drivers change their habits gradually, which also stops two equal routes flickering.
@@ -155,6 +165,13 @@ export class Traffic {
     const d = sim.roadNear(s.x, s.z, s.size);
     if (d < 0 || this.toDepot.dist[d] >= UNREACHED) return 0;
     return 1 / (1 + this.toDepot.dist[d] / 450);
+  }
+
+  /** How much of a site's work reaches a store: 1 right beside one, less down a long or jammed road, 0 when cut off. */
+  haulRate(sim: Sim, s: Struct): number {
+    const d = sim.roadNear(s.x, s.z, s.size);
+    if (!this.hauling || d < 0 || this.toStore.dist[d] >= UNREACHED) return 0;
+    return 1 / (1 + this.toStore.dist[d] / 900);
   }
 
   /** Worst tile, for telling the player where the jam is. */

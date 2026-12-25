@@ -384,8 +384,8 @@ export class Ground {
     const { sim } = this, k = sim.terrain[i], px = this.map.image.data as Uint8Array, d = this.splat.image.data as Uint8Array;
     if (s) {
       const hex = s.kind === 'home' ? C.home : s.kind === 'shop' ? C.shop : s.kind === 'work' ? C.work
-        : s.kind === 'wall' || s.kind === 'gate' ? 0x4c4740 : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
-        : s.kind === 'depot' ? 0x8a6a3c
+        : s.kind === 'wall' || s.kind === 'gate' ? (s.level > 1 ? 0x4c4740 : 0x6e4a2a) : s.kind === 'hall' || s.kind === 'outpost' ? 0xffffff
+        : s.kind === 'depot' || s.kind === 'warehouse' ? 0x8a6a3c : s.kind === 'sawmill' ? 0xa8652c : s.kind === 'quarry' ? 0xb9b2a4
         : s.kind === 'coal' || s.kind === 'turbine' ? 0xf2933c : 0x173f4a;
       put(px, i, hex, 1);
     } else if (sim.road[i]) put(px, i, 0xf4ead0, 1);

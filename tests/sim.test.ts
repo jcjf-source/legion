@@ -420,6 +420,7 @@ describe('money', () => {
 
   test('rebuilding restores tower levels, and clearing returns half of everything spent', () => {
     const g = rich(), gun = find(g, 'gun')[0], up = KINDS.gun.cost * TOWER_UP.cost;
+    g.timber = g.stone = 100;
     g.improve(gun);
     g.improve(gun);
     expect(g.refund(gun)).toBe((KINDS.gun.cost + up * 3) / 2);
@@ -793,5 +794,152 @@ describe('goals', () => {
     expect(new Set(GOALS.map((x) => x.id)).size).toBe(GOALS.length);
     const g = new Sim(7);
     for (g.siege = 0; g.siege < 60; g.siege++) expect(g.goal).not.toBeNull();
+  });
+});
+
+describe('timber and stone', () => {
+  const rich = (seed = 7) => { const g = new Sim(seed); g.siege = 5; g.money = 1e5; g.timber = g.stone = 200; return g; };
+  /** Builds a site on the best ground, with a road from the hall's street and power to run it. */
+  const dig = (g: Sim, kind: 'sawmill' | 'quarry') => {
+    const at = g.bestSite(kind)!;
+    build(g, 'road', hx + 2, hz + 2, at.x + 2, at.z);
+    build(g, 'turbine', hx + 4, hz + 3);
+    build(g, 'turbine', hx + 4, hz + 4);
+    build(g, 'turbine', hx + 4, hz + 5);
+    const at2 = g.bestSite(kind)!;
+    expect(g.apply(g.plan(kind, at2.x, at2.z, at2.x, at2.z))).toBe('');
+    run(g, 2);
+    return find(g, kind)[0];
+  };
+
+  test('every home sector has woods and rock to work, and the horde can still reach the hall', { timeout: 20000 }, () => {
+    for (let seed = 1; seed <= 40; seed++) {
+      const g = new Sim(seed), mill = g.bestSite('sawmill'), quarry = g.bestSite('quarry');
+      expect(mill?.share ?? 0, `woods on ${seed}`).toBeGreaterThan(0.5);
+      expect(quarry?.share ?? 0, `rock on ${seed}`).toBeGreaterThan(0.5);
+      expect(g.routes()[0].length, `route on ${seed}`).toBeGreaterThan(20);
+    }
+  });
+
+  test('a sawmill cuts timber only with woods in reach, power, and a road to a store', () => {
+    const g = rich();
+    expect(g.plan('sawmill', hx + 3, hz + 3, hx + 3, hz + 3).tiles.some((t) => t.ok)).toBe(false);
+    const mill = dig(g, 'sawmill');
+    expect(g.brings(mill)).toBeGreaterThan(3);
+    const before = g.timber = 50;
+    run(g, 60);
+    expect(g.timber).toBeGreaterThan(before + 2);
+    for (let z = mill.z - 3; z <= mill.z + 4; z++) for (let x = mill.x - 3; x <= mill.x + 4; x++) if (g.road[idx(x, z)]) build(g, 'clear', x, z);
+    run(g, 2);
+    expect(g.brings(mill)).toBe(0);
+  });
+
+  test('when power runs short, towers come before sites and sites before homes', () => {
+    const g = rich(), mill = dig(g, 'sawmill');
+    for (const s of find(g, 'turbine')) build(g, 'clear', s.x, s.z);
+    while (find(g, 'gun').length < 9 && g.supply >= g.demandPower - 60) if (!(() => { for (let x = hx - 14; x < hx + 14; x++) if (!g.apply(g.plan('gun', x, hz + 4, x, hz + 4))) return true; return false; })()) break;
+    const guns = find(g, 'gun').reduce((n, s) => n + g.usage(s), 0);
+    expect(mill.power).toBeCloseTo(Math.max(0, Math.min(1, (g.supply - guns) / g.usage(mill))), 3);
+    expect(find(g, 'gun')[0].power).toBeCloseTo(Math.min(1, g.supply / guns), 3);
+  });
+
+  test('stores over half full pay for up to half of rebuilding', () => {
+    const g = rich(), gun = find(g, 'gun')[0];
+    (g as any).hurt(gun, 1e9);
+    // Half of a $300 gun tower is 12 loads at $12 each.
+    expect(g.rebuildCost).toBe(300 - 12 * 12);
+    const cash = g.money, held = g.timber + g.stone;
+    g.rebuild();
+    expect([g.money, g.timber + g.stone]).toEqual([cash - 156, held - 12]);
+    (g as any).hurt(find(g, 'gun')[0], 1e9);
+    g.timber = g.stone = g.room / 2;
+    expect(g.rebuildCost).toBe(300);
+  });
+
+  test('a lost site can be rebuilt for half its price', () => {
+    const g = rich(), mill = dig(g, 'sawmill');
+    g.timber = g.stone = 0;
+    (g as any).hurt(mill, 1e9);
+    expect(g.rebuildCost).toBe(KINDS.sawmill.cost / 2);
+    expect(g.rebuild()).toBe(1);
+  });
+
+  test('two sites never work the same ground', () => {
+    const g = rich(), mill = dig(g, 'sawmill'), land = g.landOf(mill);
+    const p = g.siteLand('sawmill', mill.x + 2, mill.z);
+    build(g, 'sawmill', mill.x + 2, mill.z);
+    run(g, 2);
+    const other = find(g, 'sawmill')[1];
+    if (other) expect(g.landOf(other)).toBeLessThanOrEqual(p.length);
+    expect(land).toBeGreaterThan(p.length);
+  });
+
+  test('stores fill up, and a warehouse makes room', () => {
+    const g = rich();
+    g.timber = g.stone = 50;
+    const mill = dig(g, 'sawmill');
+    expect(g.sales).toBe(0);
+    g.timber = g.room;
+    run(g, 3);
+    expect(g.timber).toBe(g.room);
+    // What does not fit is sold.
+    expect(g.sales).toBeCloseTo(g.brings(mill) * 8, 0);
+    const room = g.room;
+    const near = (() => { for (let d = 3; d < 20; d++) for (const [x, z] of [[hx + d, hz + 4], [hx - d, hz + 4], [hx + 4, hz + d], [hx + 4, hz - d]]) if (!g.apply(g.plan('warehouse', x, z, x, z))) return true; return false; })();
+    expect(near).toBe(true);
+    expect(g.room).toBeGreaterThan(room);
+    run(g, 30);
+    expect(g.timber).toBeGreaterThan(room);
+  });
+
+  test('stone laid over timber makes a stronger wall, and undo gives everything back', () => {
+    const g = rich();
+    build(g, 'wall', hx + 6, hz - 5, hx + 8, hz - 5);
+    expect(g.timber).toBe(197);
+    const wall = g.structAt(hx + 7, hz - 5)!, weak = wall.max, cash = g.money;
+    build(g, 'stonewall', hx + 6, hz - 5, hx + 9, hz - 5);
+    expect(g.stone).toBe(188);
+    expect(wall.max).toBeGreaterThan(weak * 2);
+    // Drawing timber over stone changes nothing and costs nothing.
+    expect(g.plan('wall', hx + 6, hz - 5, hx + 9, hz - 5)).toMatchObject({ cost: 0, timber: 0 });
+    g.undo();
+    expect([g.stone, g.money, wall.max, wall.level]).toEqual([200, cash, weak, 1]);
+    expect(g.structAt(hx + 9, hz - 5)).toBe(null);
+  });
+
+  test('towers ask for timber, then stone, and refuse without taking money', () => {
+    const g = rich(), gun = find(g, 'gun')[0];
+    g.siege = 6;
+    expect(g.improve(gun)).toBe('');
+    expect([g.timber, g.stone]).toEqual([195, 200]);
+    g.stone = 0;
+    const cash = g.money;
+    expect(g.improve(gun)).toContain('stone');
+    expect(g.money).toBe(cash);
+    g.undo();
+    expect(g.timber).toBe(200);
+  });
+
+  test('a town with no sites still gathers a little', () => {
+    const g = new Sim(7);
+    g.timber = 0;
+    run(g, 120);
+    expect(g.timber).toBeGreaterThan(1);
+    expect(g.stone).toBeGreaterThan(0.5);
+  });
+
+  test('a town saved before there were materials loads with stone walls and full stores', () => {
+    const g = rich();
+    build(g, 'wall', hx + 6, hz - 5, hx + 8, hz - 5);
+    const d = JSON.parse(JSON.stringify(g.save()));
+    delete d.timber; delete d.stone; delete d.added;
+    const old = Sim.load(d)!;
+    expect(old.structAt(hx + 7, hz - 5)!.level).toBe(2);
+    expect(old.structAt(hx + 7, hz - 5)!.hp).toBe(old.structAt(hx + 7, hz - 5)!.max);
+    expect(old.timber).toBe(old.room);
+    // And saving it again keeps the land as it is now.
+    const again = Sim.load(JSON.parse(JSON.stringify(old.save())))!;
+    expect([...again.terrain]).toEqual([...old.terrain]);
+    expect(again.timber).toBe(old.timber);
   });
 });

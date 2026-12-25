@@ -2,7 +2,7 @@ import { N, inside } from '../sim/config';
 import { isZoned, type Tool } from '../sim/sim';
 import type { Host, UI } from './ui';
 
-const DRAG = new Set<Tool>(['road', 'avenue', 'zoneHome', 'zoneShop', 'zoneWork', 'wall', 'clear']);
+const DRAG = new Set<Tool>(['road', 'avenue', 'zoneHome', 'zoneShop', 'zoneWork', 'wall', 'stonewall', 'clear']);
 
 /**
  * One finger moves the map, or draws when a tool is in hand. Two fingers always move, zoom and turn.
@@ -57,7 +57,7 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
   };
   const preview = (x: number, y: number) => {
     const p = planTo(x, y);
-    host.world.showPlan(p, ui.tool ? ui.range(ui.tool) : 0);
+    host.world.showPlan(p, ui.tool ? ui.range(ui.tool) : 0, ui.land(p));
     ui.showPlan(p);
   };
   const cancel = () => {
@@ -88,7 +88,8 @@ export function listen(canvas: HTMLCanvasElement, host: Host, ui: UI) {
     if (!f) {
       if (e.pointerType === 'mouse' && ui.tool) {
         start = { x: e.clientX, y: e.clientY, tile: tile(e.clientX, e.clientY) };
-        host.world.showPlan(planTo(e.clientX, e.clientY), ui.range(ui.tool));
+        const p = planTo(e.clientX, e.clientY);
+        host.world.showPlan(p, ui.range(ui.tool), ui.land(p));
       }
       return;
     }

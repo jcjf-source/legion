@@ -431,7 +431,7 @@ export class Buildings {
     if (s.kind === 'wall') { this.addWall(s, x, z); return; }
     if (s.kind === 'gate') {
       const along = this.sim.road[idx(Math.min(N - 1, s.x + 1), s.z)] || this.sim.road[idx(Math.max(0, s.x - 1), s.z)];
-      this.put(this.batches.gate, place(x, 0.02, z, along ? Math.PI / 2 : 0), this.tint, 1);
+      this.put(this.batches[s.level > 1 ? 'gate' : 'timbergate'], place(x, 0.02, z, along ? Math.PI / 2 : 0), this.tint, 1);
       return;
     }
     // Improved towers wear a gold band per extra level.
@@ -453,9 +453,10 @@ export class Buildings {
     };
     const ew = link(1, 0) || link(-1, 0), ns = link(0, 1) || link(0, -1);
     const corner = (ew && ns) || (!ew && !ns) || (s.x + s.z) % 6 === 0;
-    if (ew || !ns) this.put(this.batches.wall, place(x, 0, z), this.tint, 0);
-    if (ns) this.put(this.batches.wall, place(x, 0, z, Math.PI / 2), this.tint, 0);
-    if (corner) this.put(this.batches.wallpost, place(x, 0, z), this.tint, (s.x + s.z) % 6 === 0 ? 1 : 0.05);
+    const wall = this.batches[s.level > 1 ? 'wall' : 'timber'], post = this.batches[s.level > 1 ? 'wallpost' : 'timberpost'];
+    if (ew || !ns) this.put(wall, place(x, 0, z), this.tint, 0);
+    if (ns) this.put(wall, place(x, 0, z, Math.PI / 2), this.tint, 0);
+    if (corner) this.put(post, place(x, 0, z), this.tint, (s.x + s.z) % 6 === 0 ? 1 : 0.05);
   }
 
   /** Turn the front door to the nearest road. */
@@ -665,8 +666,8 @@ export class Buildings {
 
   /** Parts that move every frame: blades and gun heads. */
   animate(time: number, show: boolean) {
-    const blades = this.batches.blades, gun = this.batches.gunhead, mortar = this.batches.mortarhead;
-    blades.begin(); gun.begin(); mortar.begin();
+    const blades = this.batches.blades, saw = this.batches.saw, gun = this.batches.gunhead, mortar = this.batches.mortarhead;
+    blades.begin(); saw.begin(); gun.begin(); mortar.begin();
     if (show)
       for (const s of this.sim.structs) {
         if (!s) continue;
@@ -676,9 +677,12 @@ export class Buildings {
         if (s.kind === 'turbine') {
           mat4.makeRotationZ(-time * 1.8 + s.id).setPosition(x, 2.19, z + 0.2);
           blades.add(mat4, this.white, 0);
+        } else if (s.kind === 'sawmill') {
+          mat4.makeRotationZ(s.power > 0 ? -time * 9 : 0).setPosition(x + 1.16, 0.36, z + 1.06);
+          saw.add(mat4, this.white, 0);
         } else if (s.kind === 'gun') gun.add(place(x - Math.sin(s.aim) * kick * 0.14, 0.01, z - Math.cos(s.aim) * kick * 0.14, s.aim), this.tint, (s.power > 0 ? 1 : 0) + this.wounds(s) * 10);
         else if (s.kind === 'mortar') mortar.add(place(x - Math.sin(s.aim) * kick * 0.1, 0.01 - kick * 0.2, z - Math.cos(s.aim) * kick * 0.1, s.aim), this.tint, this.wounds(s) * 10);
       }
-    blades.end(this.seen); gun.end(this.seen); mortar.end(this.seen);
+    blades.end(this.seen); saw.end(this.seen); gun.end(this.seen); mortar.end(this.seen);
   }
 }

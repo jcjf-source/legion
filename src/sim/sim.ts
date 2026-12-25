@@ -1,4 +1,5 @@
 import {
+  FORAGE, HOME_REACH, MEND, SURPLUS, SITES, START_TIMBER, STONE_WALL, STORE, TIMBER_WALL, TOWER_MATERIAL, type SiteKind,
   AGES, CHARTER, CHARTERS, type Charter, type CharterId, HOME_WASTE, LANDMARK, MAX_ZONED, AVENUE_COST, BIG_EVERY, BLIGHT_AT, BLIGHT_EVERY, BREAKER_EVERY, BREAKOUT, CLAIM_EVERY, HEART_HIT, HEART_HP, HEART_LOSS, HEART_RAGE, HEART_REACH, HEART_ROOM, CROWD, MARCH_COST, TOWER_WAVE, UNLOCK, BREAKER_FROM, BREEDS, BRIDGE_COST, Breed, CREATURE, DAY, DT, gapDays,
   HIVE_HEARTS, HIVE_SECTOR, HOME_SECTOR, KINDS, type Kind, LEVEL_PEOPLE, MAGAZINE, MAX_BRED, MAX_CREATURES,
   MAX_TOWER, N, Owner, PATH, PEOPLE, type PolicyId, RESUPPLY, ROAD_COST, SECTORS, SLOW_LEARNER, SECTOR_DEFS, SHOP_JOBS,
@@ -11,6 +12,7 @@ import { DX, DZ, FlowField, UNREACHED } from './flow';
 import { Rng, hash01 } from './rng';
 import { makeTerrain } from './terrain';
 import { Traffic } from './traffic';
+import { enrich, reach, siteShare } from './land';
 import { GOALS, type Feat, type Goal } from './goals';
 
 export interface Struct {
@@ -69,12 +71,14 @@ export type Weapon = 'gun' | 'arc' | 'mortar';
 
 export type Tool =
   | 'road' | 'avenue' | 'depot' | 'wall' | 'zoneHome' | 'zoneShop' | 'zoneWork' | 'clear'
-  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar';
+  | 'turbine' | 'coal' | 'gun' | 'arc' | 'mortar' | 'sawmill' | 'quarry' | 'warehouse' | 'stonewall';
 
 export interface Plan {
   tool: Tool;
   tiles: { x: number; z: number; ok: boolean }[];
   cost: number;
+  timber: number;
+  stone: number;
   why: string; // reason nothing (or not everything) can be placed
 }
 
@@ -87,6 +91,9 @@ interface Razed { kind: Kind; x: number; z: number; level: number; hp: number; a
 interface UndoStep {
   what: string;
   cost: number; // negative when it paid out
+  /** Materials spent, if any. */
+  timber?: number;
+  stone?: number;
   built: { kind: Kind; x: number; z: number; cost: number }[];
   raised: [number, number][]; // towers improved, by tile
   roads: [number, number][];
@@ -119,6 +126,10 @@ export interface SaveData {
   policyLocks?: PolicyId[];
   charters?: CharterId[];
   goals?: string[];
+  timber?: number;
+  stone?: number;
+  /** Woods and rock added to the map to give the home sector something to work. */
+  added?: [number, number][];
   feats?: Feat[];
 }
 
@@ -139,11 +150,12 @@ interface Hive {
 }
 
 const UNDO_NAMES: Partial<Record<Tool, string>> = {
-  road: 'road', avenue: 'avenue', wall: 'wall', clear: 'clearing', zoneHome: 'homes zone', zoneShop: 'shops zone', zoneWork: 'industry zone',
+  road: 'road', avenue: 'avenue', wall: 'wall', clear: 'clearing', stonewall: 'stone wall', zoneHome: 'homes zone', zoneShop: 'shops zone', zoneWork: 'industry zone',
 };
 
 const isWeapon = (k: Kind): k is Weapon => k === 'gun' || k === 'arc' || k === 'mortar';
 const isBarrier = (k: Kind) => k === 'wall' || k === 'gate';
+export const isSite = (k: Kind): k is SiteKind => k === 'sawmill' || k === 'quarry';
 
 export class Sim {
   readonly seed: number;
@@ -212,6 +224,15 @@ export class Sim {
   dry = 0;
   report: SiegeReport | null = null;
   lost: Lost[] = [];
+  timber = START_TIMBER;
+  stone = 0;
+  /** Materials a day that are reaching a store. */
+  haul = { ...FORAGE };
+  /** Money a day from what no longer fits in the stores. */
+  sales = 0;
+  /** Tiles each site works, by its id. Two sites never share a tile. */
+  private worked = new Map<number, number>();
+  private added: [number, number][] = [];
 
   // Creatures, packed so index 0..count-1 are alive
   count = 0;
@@ -250,7 +271,10 @@ export class Sim {
     this.terrain = makeTerrain(seed);
     this.owners[HOME_SECTOR] = Owner.City;
     this.owners[HIVE_SECTOR] = Owner.Hive;
-    if (fresh) this.foundTown();
+    if (fresh) {
+      this.foundTown();
+      this.added = enrich(this.terrain, seed, (i) => this.road[i] > 0 || this.at[i] > 0 || this.zone[i] > 0);
+    }
     this.refresh();
   }
 
@@ -300,7 +324,7 @@ export class Sim {
 
   private maxHp(kind: Kind, level: number): number {
     const step = isZoned(kind) ? 0.8 : isWeapon(kind) ? TOWER_UP.hp : 0;
-    return KINDS[kind].hp * (1 + (level - 1) * step) * (isWeapon(kind) && this.charters.has('militia') ? CHARTER.militiaTowers : 1) * (isBarrier(kind) ? (this.techs.has('masonry') ? 1.6 : 1) * (this.techs.has('concrete') ? 2 : 1) * (this.charters.has('militia') ? CHARTER.militia : 1) : 1);
+    return KINDS[kind].hp * (1 + (level - 1) * step) * (isBarrier(kind) && level > 1 ? STONE_WALL.strength : 1) * (isWeapon(kind) && this.charters.has('militia') ? CHARTER.militiaTowers : 1) * (isBarrier(kind) ? (this.techs.has('masonry') ? 1.6 : 1) * (this.techs.has('concrete') ? 2 : 1) * (this.charters.has('militia') ? CHARTER.militia : 1) : 1);
   }
 
   /** Changes a building's level, keeping the share of its health. */
@@ -315,7 +339,7 @@ export class Sim {
   private swapBarrier(s: Struct, kind: 'wall' | 'gate') {
     const frac = s.hp / s.max;
     this.removeStruct(s);
-    const to = this.addStruct(kind, s.x, s.z);
+    const to = this.addStruct(kind, s.x, s.z, s.level);
     to.hp = to.max * frac;
   }
 
@@ -357,7 +381,7 @@ export class Sim {
 
   /** Works out what a drag from one tile to another would do, without doing it. */
   plan(tool: Tool, x0: number, z0: number, x1: number, z1: number): Plan {
-    const p: Plan = { tool, tiles: [], cost: 0, why: this.locked(tool) };
+    const p: Plan = { tool, tiles: [], cost: 0, timber: 0, stone: 0, why: this.locked(tool) };
     if (p.why) return p;
     const add = (x: number, z: number, problem: string, cost: number) => {
       p.tiles.push({ x, z, ok: !problem });
@@ -365,7 +389,8 @@ export class Sim {
       else p.cost += cost;
     };
 
-    if (tool === 'road' || tool === 'avenue' || tool === 'wall') {
+    const walling = tool === 'wall' || tool === 'stonewall';
+    if (tool === 'road' || tool === 'avenue' || walling) {
       const lay = tool === 'avenue' ? 2 : 1, price = tool === 'avenue' ? AVENUE_COST : ROAD_COST;
       // An L: along the longer side first, so it follows the finger.
       const line: [number, number][] = [];
@@ -382,18 +407,26 @@ export class Sim {
         if (!inside(x, z)) continue;
         const i = idx(x, z), t = this.terrain[i], s = this.structAt(x, z);
         const bad = this.groundProblem(x, z);
-        if (tool !== 'wall') {
+        if (!walling) {
           if (this.road[i] >= lay) add(x, z, '', 0);
           else if (this.road[i]) add(x, z, '', AVENUE_COST - ROAD_COST);
           else if (bad) add(x, z, bad, 0);
           else if (s && s.kind !== 'wall') add(x, z, 'A building is in the way', 0);
           else add(x, z, '', t === T.Water || t === T.Ford ? BRIDGE_COST + price - ROAD_COST : price);
         } else {
-          if (s && isBarrier(s.kind)) add(x, z, '', 0);
-          else if (bad) add(x, z, bad, 0);
+          const hard = tool === 'stonewall', price = hard ? (this.road[i] ? STONE_WALL.gate : STONE_WALL.cost) : this.road[i] ? KINDS.gate.cost : KINDS.wall.cost;
+          if (s && isBarrier(s.kind)) {
+            // Stone laid over timber replaces it, for the full price of the stone.
+            const swap = hard && s.level < 2;
+            add(x, z, '', swap ? price : 0);
+            if (swap) p.stone += STONE_WALL.stone;
+          } else if (bad) add(x, z, bad, 0);
           else if (t === T.Water) add(x, z, 'Walls cannot stand in deep water', 0);
           else if (s) add(x, z, 'A building is in the way', 0);
-          else add(x, z, '', this.road[i] ? KINDS.gate.cost : KINDS.wall.cost);
+          else {
+            add(x, z, '', price);
+            if (hard) p.stone += STONE_WALL.stone; else p.timber += TIMBER_WALL;
+          }
         }
       }
       return p;
@@ -437,8 +470,88 @@ export class Sim {
     if (this.roadNear(ox, oz, def.size) < 0) problem ||= 'Must be within 2 tiles of a road, which carries the power';
     for (let dz = 0; dz < def.size; dz++)
       for (let dx = 0; dx < def.size; dx++) if (inside(ox + dx, oz + dz)) add(ox + dx, oz + dz, problem, 0);
+    if (!problem && isSite(tool) && !this.siteLand(tool, ox, oz).length) {
+      problem = p.why = tool === 'sawmill' ? 'There are no free woods in reach here' : 'There is no free rock in reach here';
+      for (const t of p.tiles) t.ok = false;
+    }
     if (!problem) p.cost = def.cost;
     return p;
+  }
+
+  /** The tiles a site placed here would work. Its own building stands on some of the ground, and other sites have first pick. */
+  siteLand(kind: SiteKind, x: number, z: number, used = this.workedTiles()): number[] {
+    const under = (i: number) => { const dx = (i % N) - x, dz = ((i / N) | 0) - z; return dx >= 0 && dx < 2 && dz >= 0 && dz < 2; };
+    return [...reach(this.terrain, kind, x, z, (i) => this.busy(i) || used.has(i) || under(i))];
+  }
+
+  /** How well a site placed here would work: 1 is a full site. */
+  siteAt(kind: SiteKind, x: number, z: number): number { return siteShare(kind, this.siteLand(kind, x, z).length); }
+
+  /** The tiles a standing site works now. */
+  landOf(s: Struct): number { return this.worked.get(s.id) ?? 0; }
+
+  /** The best open spot for a new site near the hall: good ground, close to town and off the horde's trail. A road may still have to be laid to it. */
+  bestSite(kind: SiteKind): { x: number; z: number; share: number } | null {
+    const hall = this.structs.find((s) => s?.kind === 'hall'), used = this.workedTiles();
+    if (!hall) return null;
+    const trail = this.routes().flatMap((r) => r.filter((_, k) => k % 3 === 0));
+    let best: { x: number; z: number; share: number } | null = null, top = 0;
+    const free = (x: number, z: number) => inside(x, z) && !this.busy(idx(x, z)) && !this.groundProblem(x, z) && this.terrain[idx(x, z)] <= T.Forest;
+    for (let z = hall.z - HOME_REACH; z <= hall.z + HOME_REACH; z++)
+      for (let x = hall.x - HOME_REACH; x <= hall.x + HOME_REACH; x++) {
+        if (!free(x, z) || !free(x + 1, z) || !free(x, z + 1) || !free(x + 1, z + 1)) continue;
+        const share = siteShare(kind, this.siteLand(kind, x, z, used).length);
+        // Half a site's worth of ground, or it is only suggested when there is nothing else.
+        const worth = (share < 0.5 ? share - 0.5 : share) * (this.roadNear(x, z, 2) >= 0 ? 1.25 : 1) - Math.hypot(x - hall.x, z - hall.z) * 0.03;
+        if (share < 0.25 || worth + 1 <= top) continue;
+        const risk = trail.some((i) => Math.hypot((i % N) - x, ((i / N) | 0) - z) < 9) ? 0.5 : 0;
+        if (worth + 1 - risk > top) { top = worth + 1 - risk; best = { x, z, share }; }
+      }
+    return best;
+  }
+
+  /** How well a standing site works, before power and roads. */
+  siteOf(s: Struct): number { return isSite(s.kind) ? siteShare(s.kind, this.worked.get(s.id) ?? 0) : 0; }
+
+  /** What a site brings to the stores in a day, with its power and the length and state of the road there. */
+  brings(s: Struct): number { return isSite(s.kind) ? SITES[s.kind].perDay * this.siteOf(s) * s.power * this.traffic.haulRate(this, s) : 0; }
+
+  /** Most of each material that the city can keep. */
+  get room(): number { return STORE.hall + this.structs.filter((s) => s?.kind === 'warehouse').length * STORE.warehouse; }
+
+  private busy(i: number) { return this.road[i] > 0 || this.at[i] > 0 || this.zone[i] > 0; }
+
+  /** Every tile some site already works. The oldest site has first pick. */
+  private workedTiles(): Set<number> {
+    const used = new Set<number>();
+    this.worked.clear();
+    for (const s of this.structs) {
+      if (!s || !isSite(s.kind)) continue;
+      let n = 0;
+      for (const i of reach(this.terrain, s.kind, s.x, s.z, (t) => this.busy(t) || used.has(t))) { used.add(i); n++; }
+      this.worked.set(s.id, n);
+    }
+    return used;
+  }
+
+  private gather() {
+    this.haul = { ...FORAGE };
+    this.workedTiles();
+    for (const s of this.structs) if (s && isSite(s.kind)) this.haul[s.kind === 'sawmill' ? 'timber' : 'stone'] += this.brings(s);
+    const { room } = this;
+    this.sales = 0;
+    for (const m of ['timber', 'stone'] as const) {
+      // A store that is over full, after losing a warehouse, keeps what it has. What the hall gathers itself is too little to sell.
+      if (this[m] >= room) this.sales += (this.haul[m] - FORAGE[m]) * SURPLUS;
+      else this[m] = Math.min(room, this[m] + this.haul[m] / DAY);
+    }
+  }
+
+  /** Says what is missing to pay for something in materials, or ''. */
+  short(timber: number, stone: number): string {
+    if (timber > this.timber) return `That needs ${timber} timber, and you have ${Math.floor(this.timber)}`;
+    if (stone > this.stone) return `That needs ${stone} stone, and you have ${Math.floor(this.stone)}`;
+    return '';
   }
 
   private groundProblem(x: number, z: number): string {
@@ -457,7 +570,9 @@ export class Sim {
     const good = p.tiles.filter((t) => t.ok);
     if (!good.length) return p.why || 'Nothing to build';
     if (p.cost > 0 && p.cost > this.money) return `That costs $${p.cost}, and you have $${Math.floor(this.money)}`;
-    const u: UndoStep = { what: UNDO_NAMES[p.tool] ?? KINDS[p.tool as Kind].name.toLowerCase(), cost: p.cost, built: [], raised: [], roads: [], zones: [], gates: [], razed: [] };
+    const lack = this.short(p.timber, p.stone);
+    if (lack) return lack;
+    const u: UndoStep = { what: UNDO_NAMES[p.tool] ?? KINDS[p.tool as Kind].name.toLowerCase(), cost: p.cost, timber: p.timber, stone: p.stone, built: [], raised: [], roads: [], zones: [], gates: [], razed: [] };
     const setZone = (i: number, k: number) => {
       if (this.zone[i] !== k) { u.zones.push([i, this.zone[i]]); this.zone[i] = k; }
     };
@@ -472,9 +587,9 @@ export class Sim {
       const s = this.structAt(x, z);
       if (s && isZoned(s.kind)) raze(s);
     };
-    const put = (kind: Kind, x: number, z: number) => {
-      this.addStruct(kind, x, z);
-      u.built.push({ kind, x, z, cost: KINDS[kind].cost });
+    const put = (kind: Kind, x: number, z: number, level = 1) => {
+      this.addStruct(kind, x, z, level);
+      u.built.push({ kind, x, z, cost: this.spent(kind, level) });
     };
 
     switch (p.tool) {
@@ -491,12 +606,15 @@ export class Sim {
           }
         }
         break;
-      case 'wall':
+      case 'wall': case 'stonewall':
         for (const { x, z } of good) {
-          const i = idx(x, z);
-          if (this.at[i]) continue;
+          const i = idx(x, z), old = this.structAt(x, z), level = p.tool === 'wall' ? 1 : 2;
+          if (old) {
+            if (old.level < level) { this.setLevel(old, level); u.raised.push([i, 1]); }
+            continue;
+          }
           setZone(i, 0);
-          put(this.road[i] ? 'gate' : 'wall', x, z);
+          put(this.road[i] ? 'gate' : 'wall', x, z, level);
         }
         break;
       case 'zoneHome': case 'zoneShop': case 'zoneWork': {
@@ -522,6 +640,8 @@ export class Sim {
         put(p.tool, good[0].x, good[0].z);
     }
     this.money -= u.cost;
+    this.timber -= p.timber;
+    this.stone -= p.stone;
     if (u.built.length || u.roads.length || u.zones.length || u.razed.length) this.remember(u);
     this.touch();
     this.refresh();
@@ -543,6 +663,7 @@ export class Sim {
     const u = this.undoSteps.pop();
     if (!u) return '';
     let back = u.cost;
+    const spent = u.cost;
     for (const b of u.built) {
       const s = this.structAt(b.x, b.z), same = s && s.kind === b.kind && s.x === b.x && s.z === b.z;
       back -= b.cost * (same ? 1 - s.hp / s.max : 1);
@@ -569,6 +690,10 @@ export class Sim {
       s.hp = s.max * r.hp;
       s.ammo = r.ammo;
     }
+    // Materials come back in the same share as the money.
+    const kept = spent > 0 ? Math.max(0, Math.min(1, back / spent)) : 1;
+    this.timber += Math.round((u.timber ?? 0) * kept);
+    this.stone += Math.round((u.stone ?? 0) * kept);
     back = Math.round(back);
     this.money += back;
     this.touch();
@@ -578,7 +703,9 @@ export class Sim {
 
   /** Everything spent on a building of this level, upgrades included. */
   private spent(kind: Kind, level: number, share = 1): number {
-    let n = KINDS[kind].cost;
+    // A wrecked site leaves its pit and tracks, so it is cheap to put right.
+    if (isSite(kind)) return KINDS[kind].cost * share;
+    let n = isBarrier(kind) && level > 1 ? (kind === 'gate' ? STONE_WALL.gate : STONE_WALL.cost) : KINDS[kind].cost;
     if (isWeapon(kind)) for (let l = 1; l < level; l++) n += this.upgradeCost(kind, l) * share;
     return n;
   }
@@ -648,6 +775,9 @@ export class Sim {
     return Math.round((KINDS[kind].cost * TOWER_UP.cost * level) / 10) * 10;
   }
 
+  /** Timber and stone for a tower's next level. */
+  towerMaterial(s: Struct): [number, number] { return TOWER_MATERIAL[s.level + 1] ?? [0, 0]; }
+
   /** Improves a tower by one level. Returns a reason if it cannot. */
   improve(s: Struct): string {
     if (!isWeapon(s.kind)) return 'Only towers can be improved';
@@ -655,9 +785,13 @@ export class Sim {
     if (later) return later;
     const cost = this.towerCost(s);
     if (this.money < cost) return `Needs $${cost}`;
+    const [timber, stone] = this.towerMaterial(s), lack = this.short(timber, stone);
+    if (lack) return lack;
     this.money -= cost;
+    this.timber -= timber;
+    this.stone -= stone;
     this.setLevel(s, s.level + 1);
-    this.remember({ what: `${KINDS[s.kind].name.toLowerCase()} upgrade`, cost, built: [], raised: [[idx(s.x, s.z), s.level - 1]], roads: [], zones: [], gates: [], razed: [] });
+    this.remember({ what: `${KINDS[s.kind].name.toLowerCase()} upgrade`, cost, timber, stone, built: [], raised: [[idx(s.x, s.z), s.level - 1]], roads: [], zones: [], gates: [], razed: [] });
     this.touch();
     this.refresh();
     return '';
@@ -667,6 +801,7 @@ export class Sim {
   improveAll(s: Struct): number {
     const { kind, level } = s, before = this.undoSteps, raised: [number, number][] = [];
     const like = this.structs.filter((o): o is Struct => !!o && o !== s && o.kind === kind && o.level === level);
+    const [timber, stone] = this.towerMaterial(s);
     let cost = 0;
     this.undoSteps = [];
     for (const o of [s, ...like]) {
@@ -676,7 +811,7 @@ export class Sim {
       raised.push([idx(o.x, o.z), level]);
     }
     this.undoSteps = before;
-    if (raised.length) this.remember({ what: `${raised.length} ${KINDS[kind].name.toLowerCase()} ${raised.length > 1 ? 'upgrades' : 'upgrade'}`, cost, built: [], raised, roads: [], zones: [], gates: [], razed: [] });
+    if (raised.length) this.remember({ what: `${raised.length} ${KINDS[kind].name.toLowerCase()} ${raised.length > 1 ? 'upgrades' : 'upgrade'}`, cost, timber: timber * raised.length, stone: stone * raised.length, built: [], raised, roads: [], zones: [], gates: [], razed: [] });
     return raised.length;
   }
 
@@ -833,14 +968,28 @@ export class Sim {
 
   private magazine(k: 'gun' | 'mortar') { return MAGAZINE[k] * (this.techs.has('magazines') ? 1.6 : 1); }
 
+  /** Loads to spare for repairs: whatever is over half the room for it. */
+  private spares() { return [Math.max(0, Math.floor(this.timber - this.room / 2)), Math.max(0, Math.floor(this.stone - this.room / 2))]; }
+
+  /** Splits a repair into money and loads, using up the larger pile first. Takes the loads out of `spare`. */
+  private mend(cost: number, spare: number[]): { cash: number; loads: [number, number] } {
+    const loads: [number, number] = [0, 0];
+    for (let need = Math.floor(cost / 2 / MEND); need > 0 && spare[0] + spare[1] > 0; need--) {
+      const k = spare[0] > spare[1] ? 0 : 1;
+      spare[k]--;
+      loads[k]++;
+    }
+    return { cash: cost - (loads[0] + loads[1]) * MEND, loads };
+  }
+
   get rebuildCost() {
-    const seen = new Set<number>();
+    const seen = new Set<number>(), spare = this.spares();
     let n = 0;
     for (const l of this.lost) {
       const i = idx(l.x, l.z);
       if (seen.has(i) || !this.canRebuild(l)) continue;
       seen.add(i);
-      n += this.spent(l.kind, l.level ?? 1, REBUILD_UPGRADES);
+      n += this.mend(this.spent(l.kind, l.level ?? 1, REBUILD_UPGRADES), spare).cash;
     }
     return n;
   }
@@ -859,18 +1008,21 @@ export class Sim {
   /** Puts back defences and power lost in earlier attacks, as far as the money goes. */
   rebuild(): number {
     let done = 0;
-    const left: Lost[] = [];
+    const left: Lost[] = [], spare = this.spares();
     for (const l of this.lost) {
-      const def = KINDS[l.kind], level = l.level ?? 1, cost = this.spent(l.kind, level, REBUILD_UPGRADES);
+      const def = KINDS[l.kind], level = l.level ?? 1;
       if (!this.canRebuild(l)) continue;
-      if (this.money < cost) { left.push(l); continue; }
+      const { cash, loads } = this.mend(this.spent(l.kind, level, REBUILD_UPGRADES), spare);
+      if (this.money < cash) { left.push(l); spare[0] += loads[0]; spare[1] += loads[1]; continue; }
       for (let dz = 0; dz < def.size; dz++)
         for (let dx = 0; dx < def.size; dx++) {
           const s = this.structAt(l.x + dx, l.z + dz);
           if (s) this.removeStruct(s);
           this.zone[idx(l.x + dx, l.z + dz)] = 0;
         }
-      this.money -= cost;
+      this.money -= cash;
+      this.timber -= loads[0];
+      this.stone -= loads[1];
       this.addStruct(l.kind === 'gate' && !this.road[idx(l.x, l.z)] ? 'wall' : l.kind, l.x, l.z, level);
       done++;
     }
@@ -889,7 +1041,7 @@ export class Sim {
     this.rebuildFlow();
   }
 
-  /** Power runs along roads: each connected stretch of road is one grid. Towers are served first. */
+  /** Power runs along roads: each connected stretch of road is one grid. Towers are served first, then sites, then zones. */
   private wire() {
     this.wiringDirty = false;
     this.net.fill(-1);
@@ -911,7 +1063,7 @@ export class Sim {
       }
       nets++;
     }
-    const supply = new Float32Array(nets), towers = new Float32Array(nets), zones = new Float32Array(nets);
+    const supply = new Float32Array(nets), towers = new Float32Array(nets), sites = new Float32Array(nets), zones = new Float32Array(nets);
     this.supply = 0;
     this.demandPower = 0;
     this.dark = 0;
@@ -924,17 +1076,19 @@ export class Sim {
       this.demandPower += use;
       if (s.net < 0) continue;
       supply[s.net] += make;
-      if (KINDS[s.kind].power) towers[s.net] += use;
+      if (isSite(s.kind)) sites[s.net] += use;
+      else if (KINDS[s.kind].power) towers[s.net] += use;
       else zones[s.net] += use;
     }
-    this.spare = Array.from(supply, (n, i) => (n > 0 ? n - towers[i] - zones[i] : -Infinity));
+    this.spare = Array.from(supply, (n, i) => (n > 0 ? n - towers[i] - sites[i] - zones[i] : -Infinity));
     for (const s of this.structs) {
       if (!s) continue;
       const before = s.power;
       if (s.net < 0) s.power = this.output(s) > 0 ? 1 : 0;
+      else if (isSite(s.kind)) s.power = Math.max(0, Math.min(1, (supply[s.net] - towers[s.net]) / Math.max(0.01, sites[s.net])));
       else if (KINDS[s.kind].power) s.power = supply[s.net] <= 0 ? 0 : Math.min(1, supply[s.net] / Math.max(0.01, towers[s.net]));
       else if (isZoned(s.kind)) {
-        const spare = Math.max(0, supply[s.net] - towers[s.net]);
+        const spare = Math.max(0, supply[s.net] - towers[s.net] - sites[s.net]);
         const share = spare / Math.max(0.01, zones[s.net]);
         s.power = share >= 1 || hash01(idx(s.x, s.z)) < share ? 1 : 0;
       } else s.power = 1;
@@ -1006,7 +1160,7 @@ export class Sim {
     // Jams cost money: late workers and late goods.
     const gross = (homesLit * TAX.home + (sales * TAX.shop + craft * TAX.work) * staffed * (this.policies.rationing ? 1 - RATION_LOSS : 1)) * (0.35 + 0.65 * this.traffic.flow) / (1 + people / (CROWD * (this.charters.has('highrise') ? CHARTER.highriseCrowd : 1)));
     const kept = (this.policies.conscription ? 0.8 : 1) * (this.policies.curfew && this.attacking ? 0.5 : 1);
-    this.income = gross * kept - upkeep - roads * 0.15;
+    this.income = gross * kept + this.sales - upkeep - roads * 0.15;
     // New arrivals come even without jobs at first, so a small town can always restart.
     this.want.home = jobs * 1.05 + 40 - people;
     this.want.shop = people * 0.4 + 6 - shop;
@@ -1411,6 +1565,7 @@ export class Sim {
       this.wire();
       this.traffic.update(this);
       this.resupply();
+      this.gather();
       this.census();
       this.checkGoal();
     } else if (this.wiringDirty) this.wire();
@@ -1750,6 +1905,7 @@ export class Sim {
       owners: [...this.owners], hive: { ...this.hive }, siege: this.siege, nextSiege: this.nextSiege, lost: this.lost.slice(),
       avenues: roads.filter((i) => this.road[i] === 2), techs: [...this.techs], policies: { ...this.policies }, won: this.won,
       rage: this.rage, relieved: this.relieved, policyLocks: [...this.policyLocks], charters: [...this.charters],
+      timber: this.timber, stone: this.stone, added: this.added,
       goals: [...this.goalsDone], feats: [...this.feats],
     };
   }
@@ -1761,6 +1917,12 @@ export class Sim {
     g.rng.state = d.rng;
     g.time = d.time;
     g.money = Math.max(DEBT_FLOOR, d.money);
+    // Towns from before there were materials have stone walls and a full store, and get their woods and rock below.
+    const before = d.timber === undefined;
+    g.timber = d.timber ?? STORE.hall;
+    g.stone = d.stone ?? STORE.hall;
+    for (const [i, k] of d.added ?? []) g.terrain[i] = k;
+    g.added = d.added ?? [];
     for (const i of d.roads) {
       g.road[i] = 1;
       if (g.terrain[i] === T.Mountain) g.terrain[i] = T.Grass;
@@ -1774,7 +1936,8 @@ export class Sim {
     g.relieved = d.relieved ?? g.relieved;
     g.policyLocks = new Set(d.policyLocks);
     for (const [i, k] of d.zones) g.zone[i] = k;
-    for (const [kind, x, z, level, hp, ammo] of d.structs) Object.assign(g.addStruct(kind, x, z, level), { hp, ammo: ammo ?? 1 });
+    for (const [kind, x, z, level, hp, ammo] of d.structs) Object.assign(g.addStruct(kind, x, z, before && isBarrier(kind) ? 2 : level), before && isBarrier(kind) ? {} : { hp, ammo: ammo ?? 1 });
+    if (before) g.added = enrich(g.terrain, d.seed, (i) => g.busy(i));
     g.owners.set(d.owners);
     g.hive = { ...g.hive, ...d.hive };
     // Before the long campaign the hive died after three strikes. Give older towns the new ending in proportion.

@@ -15,7 +15,7 @@ export const enum Owner { None, City, Hive }
 
 export type Kind =
   | 'hall' | 'outpost' | 'home' | 'shop' | 'work'
-  | 'turbine' | 'coal' | 'depot' | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
+  | 'turbine' | 'coal' | 'depot' | 'sawmill' | 'quarry' | 'warehouse' | 'wall' | 'gate' | 'gun' | 'arc' | 'mortar';
 
 export interface KindDef {
   name: string;
@@ -41,6 +41,9 @@ export const KINDS: Record<Kind, KindDef> = {
   turbine: { name: 'Wind turbine', size: 1, hp: 120, cost: 350, upkeep: 4, supply: 10, lure: 160 },
   coal: { name: 'Coal plant', size: 3, hp: 700, cost: 1800, upkeep: 45, supply: 90, waste: 25, lure: 60 },
   depot: { name: 'Ammo depot', size: 2, hp: 500, cost: 700, upkeep: 12, power: 1, lure: 90, stores: true },
+  sawmill: { name: 'Sawmill', size: 2, hp: 340, cost: 500, upkeep: 8, power: 2, lure: 180 },
+  quarry: { name: 'Quarry', size: 2, hp: 480, cost: 900, upkeep: 14, power: 3, lure: 180 },
+  warehouse: { name: 'Warehouse', size: 2, hp: 500, cost: 600, upkeep: 6, lure: 90 },
   wall: { name: 'Wall', size: 1, hp: 320, cost: 12, upkeep: 0.1 },
   gate: { name: 'Gate', size: 1, hp: 240, cost: 40, upkeep: 0.5 },
   gun: { name: 'Gun tower', size: 1, hp: 260, cost: 300, upkeep: 4, power: 2, lure: 180 },
@@ -53,6 +56,32 @@ export const WEAPONS = {
   arc: { range: 4.6, min: 0, cooldown: 0.8, damage: 24, targets: 10 },
   mortar: { range: 17, min: 4, cooldown: 2.4, damage: 18, splash: 2, targets: 16, flight: 0.9 },
 } as const;
+
+// ---- Materials. Timber and stone come from sites on the right ground, and travel to a store by road.
+export type SiteKind = 'sawmill' | 'quarry';
+/** What a site works, how far it reaches, the tiles it needs for a full crew, how much better the best sites do, and what a full site brings in a day. */
+export const SITES: Record<SiteKind, { ground: number; radius: number; need: number; best: number; perDay: number }> = {
+  sawmill: { ground: T.Forest, radius: 4.5, need: 38, best: 1.4, perDay: 8 },
+  quarry: { ground: T.Mountain, radius: 3.6, need: 17, best: 1.4, perDay: 6 },
+};
+export const START_TIMBER = 80;
+/** What the city hall can store of each material, and what every warehouse adds. */
+export const STORE = { hall: 200, warehouse: 300 };
+/** What the hall's own people bring in a day, so a town without a site is slow but never stuck. */
+export const FORAGE = { timber: 2, stone: 1 };
+/** What a neighbour pays for each load that finds the stores full. */
+export const SURPLUS = 8;
+/** When rebuilding, each load from a store that is over half full saves this much, up to half the price. */
+export const MEND = 12;
+/** Lorries on the road from a full site, compared with commuters. */
+export const LORRIES = 14;
+/** A stone wall: price and stone for each tile, and how much more it stands than a timber one. */
+export const STONE_WALL = { cost: 24, gate: 60, stone: 3, strength: 2.4 };
+export const TIMBER_WALL = 1;
+/** How far from the hall to look for the best site. */
+export const HOME_REACH = 23;
+/** Materials to raise a tower to each level, as [timber, stone]. The first level only ever needs money. */
+export const TOWER_MATERIAL: [number, number][] = [[0, 0], [0, 0], [5, 0], [5, 10], [12, 24], [18, 45]];
 
 /** Shots a full tower holds. The arc tower runs on power alone. */
 export const MAGAZINE = { gun: 220, mortar: 15 } as const;
@@ -173,7 +202,7 @@ export const POLICIES: { id: PolicyId; name: string; text: string }[] = [
 ];
 
 /** What a player can build once this many sieges are behind them. Anything not listed is there from the start. */
-export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6 };
+export const UNLOCK: Partial<Record<string, number>> = { avenue: 1, arc: 2, mortar: 4, depot: 6, quarry: 2, stonewall: 3, warehouse: 5 };
 
 // ---- The campaign: hold the home zone, break out, then take the Maw.
 /** Sieges to survive before any other sector can be settled. */

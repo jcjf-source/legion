@@ -43,6 +43,7 @@ export class Bot {
     if (offer) g.takeCharter(offer[this.opts.charters?.[CHARTERS.findIndex((c) => c.pair === offer)] ?? 0].id);
     if (g.hive.open) this.attackHeart();
     // Saving for the march comes before mending everything.
+    if (this.opts.defend) this.dig();
     if (g.rebuildCost && this.opts.defend && (!this.saving || g.rebuildCost < g.money * 0.4)) g.rebuild();
     this.plug();
     this.relink();
@@ -150,7 +151,7 @@ export class Bot {
       if (g.claims) for (const s of [HIVE_SECTOR + SECTORS, HIVE_SECTOR - 1]) if (!g.claim(s)) break;
     }
     // The road, the power and the first towers all have to be paid for at once.
-    if (!g.marchProblem() && g.money > WAR_CHEST) g.march();
+    if (!g.marchProblem() && g.money > (g.siege > 40 ? WAR_CHEST - 6000 : WAR_CHEST)) g.march();
     if (g.hive.open && this.camp < 20) return;
     // Even out the levels, cheapest first, with power to spare.
     const towers = g.structs.filter((s) => s && s.kind in { gun: 1, arc: 1, mortar: 1 }).map((s) => s!).sort((a, b) => a.level - b.level);
@@ -197,6 +198,23 @@ export class Bot {
     if (g.supply < g.demandPower + 25) this.place('coal', hx - 14, hz + 10, 40);
     if (!g.structs.some((s) => s?.kind === 'depot' && Math.hypot(s.x - mx, s.z - mz) < 30)) this.place('depot', at % N, Math.floor(at / N), 10);
     for (let k = this.camp; k < 40 && g.money > 2500; k++) if (!this.place(k % 3 ? 'mortar' : 'arc', at % N, Math.floor(at / N), 9)) break;
+  }
+
+  /** Sites for timber and stone, a few more as the campaign goes on. */
+  private dig() {
+    const g = this.g, have = (k: string) => g.structs.filter((s) => s?.kind === k).length, few = this.opts.weak || this.opts.idle;
+    const want: [('sawmill' | 'quarry'), number][] = [['sawmill', g.siege < 1 ? 0 : g.siege < 5 || few ? 1 : g.siege < 14 ? 2 : 3], ['quarry', g.siege < 2 ? 0 : g.siege < 7 || few ? 1 : g.siege < 14 ? 2 : 4]];
+    for (const [kind, n] of want) {
+      // One is always worth having. More, or mending a lost one, only while the material is wanted: each one is another way in.
+      const plenty = g[kind === 'sawmill' ? 'timber' : 'stone'] > g.room * 0.6;
+      if (plenty && have(kind)) g.lost = g.lost.filter((l) => l.kind !== kind);
+      if (have(kind) >= (plenty ? 1 : n) || g.locked(kind) || g.money < 1600) continue;
+      const at = g.bestSite(kind);
+      if (!at) continue;
+      if (g.roadNear(at.x, at.z, 2) < 0) this.join((at.z + 2) * N + at.x);
+      if (g.apply(g.plan(kind, at.x, at.z, at.x, at.z))) this.place(kind, at.x, at.z, 4);
+    }
+    if (!g.locked('warehouse') && !few && g.money > 2500 && have('warehouse') < (g.siege > 14 ? 3 : 1)) this.place('warehouse', hx - 6, hz - 3, 16);
   }
 
   private expand() {
@@ -249,6 +267,8 @@ export class Bot {
 
   private ring() {
     const g = this.g, r = 19;
+    // Stone goes where it does most good: over the walls on the horde's side, while towers have enough.
+    if (g.stone > 330 && g.money > 3000 && !g.locked('stonewall')) { build(g, 'stonewall', hx - 2, hz - r, hx + r, hz - r); if (g.stone > 330) build(g, 'stonewall', hx + r, hz - r, hx + r, hz + 6); }
     build(g, 'wall', hx - r, hz - r, hx + r, hz - r);
     build(g, 'wall', hx + r, hz - r, hx + r, hz + r);
     build(g, 'wall', hx + r, hz + r, hx - r, hz + r);
@@ -261,11 +281,13 @@ export function play(
 ) {
   const g = new Sim(seed), bot = new Bot(g, opts);
   let seen = 0, day = -1, second = 0, walls = 0;
+  const fell: Record<string, number> = {};
   while (!g.over && !g.won && g.siege < sieges && g.time < 40000) {
     g.tick();
     for (const e of g.events) {
       if (e.k === 'lost' && (e.kind === 'wall' || e.kind === 'gate')) walls++;
-      else if (e.k === 'lost') bot.breaches.push([e.x, e.z]);
+      // A lost site is no reason to put towers out there.
+      else if (e.k === 'lost') { if (e.kind !== 'sawmill' && e.kind !== 'quarry') bot.breaches.push([e.x, e.z]); fell[e.kind] = (fell[e.kind] ?? 0) + 1; }
       if (opts.weak && e.k === 'msg' && e.tone === 'bad') log?.(`   ! ${e.text}`);
     }
     g.events.length = 0;
@@ -284,10 +306,11 @@ export function play(
       const kept = (k: string) => g.structs.filter((s) => s?.kind === k).map((s) => s!), shops = kept('shop'), towers = [...kept('gun'), ...kept('arc'), ...kept('mortar')];
       const mean = (n: number[]) => (n.reduce((a, b) => a + b, 0) / Math.max(1, n.length)).toFixed(2);
       log?.(
-        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff}` +
-          ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)} towers ${towers.length}x${mean(towers.map((s) => s.level))} top ${[...kept('home'), ...shops, ...kept('work')].filter((s) => s.level === 4).length} trade ${mean(shops.map((s) => g.trade(s)))}`,
+        `s${r.n} ${r.name} day${d} sent ${r.sent} left ${r.left} lost ${r.lost - walls}+${walls} (${Object.entries(fell).map(([k, n]) => `${k} ${n}`).join(' ')}) walled ${Math.round(r.wallShare * 100)}% breeds ${[r.after.climb, r.after.shell, r.after.run, r.after.ground].map((n) => Math.round(n * 100)).join('/')} dmg ${[r.damage.gun, r.damage.arc, r.damage.mortar].map((n) => Math.round(n / 1000)).join('/')} flow ${g.traffic.flow.toFixed(2)} dry ${Math.round(g.dry)}s tech ${g.techs.size}${r.heart ? ` HEARTS ${g.hive.hearts}` : ''}${r.pay ? ` pay ${r.pay}` : ''}${r.relief ? ' RELIEF' : ''} dark ${g.dark} cut ${g.cutOff}` +
+          ` | $${Math.round(g.money)} +${Math.round(g.income)} pop ${g.people} power ${g.supply}/${Math.round(g.demandPower)} waste ${Math.round(g.wasteTotal)} timber ${Math.floor(g.timber)}+${g.haul.timber.toFixed(1)} stone ${Math.floor(g.stone)}+${g.haul.stone.toFixed(1)} of ${g.room} towers ${towers.length}x${mean(towers.map((s) => s.level))} top ${[...kept('home'), ...shops, ...kept('work')].filter((s) => s.level === 4).length} trade ${mean(shops.map((s) => g.trade(s)))}${g.siege > 30 && !g.hive.open ? ` | ${g.marchProblem() || 'ready to march'}, techs ${[...g.techs].join(' ')}, own ${[...g.owners].join('')}` : ''}`,
       );
       walls = 0;
+      for (const k in fell) delete fell[k];
     }
   }
   log?.(g.won ? `won after ${g.siege}, ${(g.time / 3600).toFixed(1)} hours` : g.over ? `fell in siege ${g.siege + 1}` : `alive after ${g.siege}`);

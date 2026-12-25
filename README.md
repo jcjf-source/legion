@@ -24,10 +24,11 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 | Build | Pick a tool, then drag or tap | Same |
 | Pause | Speed buttons | Space |
 
-- **Power runs along roads.** Each connected stretch of road is one grid. Towers are served first, then buildings.
+- **Power runs along roads.** Each connected stretch of road is one grid. Towers are served first, then sawmills and quarries, then buildings.
 - **The horde follows roads** because they are the quickest ground. The red line shows its likely route.
 - **Traffic is real.** People travel to work and shops, and goods and ammunition share the same roads. Jams cost income and starve towers. Avenues carry over three times as much, but the horde is quicker on them.
 - **Guns and mortars need ammo**, sent by road from the hall, outposts and depots. The arc tower runs on power alone.
+- **Timber and stone** make walls and better towers. Sawmills work the woods around them and quarries the rock, and the map lights up the ground a new one would work. What they bring in travels by road to the city hall or a warehouse, and is sold when the stores are full. Stores over half full also pay for up to half of any rebuilding. Roads, zones and new towers only ever need money.
 - **The hive answers whatever hurt it most.** Walls breed climbers, guns breed armoured shellbacks and mortars breed fast runners. Arcs breed grounded creatures that ignore most of the current. Spread the work and it learns nothing. Huge breakers join from the seventh siege.
 - **Goals** under the siege bar lead you from the first power plant to killing the hive, and each pays a reward. They live in `src/sim/goals.ts`, one entry each.
 - **Tap the horde during a siege** to mark a spot. Towers in reach fire much faster at it for six seconds.
@@ -51,6 +52,7 @@ npm run build:single  # the whole game as one HTML file in dist-single/
 - `surfaces.ts` paints brick, tile, steel, rock and other surfaces at start-up: bumps, shading and roughness. `env.ts` teaches every lit material to use them, and gives them a sky to reflect. `post.ts` also works out the light in the haze, using the sun's shadow map and the lamp picture.
 - `style.ts` holds the art styles (Cinematic, Toy town and Comic, in the menu). Each is a short list of numbers read by the shared shaders, so all styles use the same models.
 - `weather.ts` picks clear, mist, rain or storm for each stretch between sieges. Wet surfaces write how mirror-like they are into the picture's alpha, and `post.ts` traces reflections there. Weather is for looks only.
+- `src/sim/land.ts` works out what a sawmill or quarry can reach, and makes sure the home sector has some woods and rock.
 - `src/sim/traffic.ts` works out who is on which road.
 - `src/audio` makes every sound and the music with WebAudio, so there are no audio files either.
 - `src/ui` is the buttons, panels and touch handling.
